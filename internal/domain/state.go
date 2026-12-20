@@ -41,7 +41,7 @@ func (s State) Valid() bool {
 	}
 }
 
-// Visible reports whether s should be exposed as a qBittorrent torrent.
+// Visible reports whether s should be exposed to clients.
 func (s State) Visible() bool {
 	return s.Valid() && s != StateDeleteRequested && s != StateDeleted
 }

@@ -115,35 +115,35 @@
       </section>
       </div>
       <div class="settings-api-token">
-      <section class="panel panel-narrow" aria-labelledby="qbt-api-key-title">
-        <h2 id="qbt-api-key-title">{{.Str.SettingsSectionQBTAPIKey}}</h2>
-        <p class="muted">{{.Str.QBTAPIKeyLede}}</p>
-        {{if .QBTAPIKey.Configured}}
-        <p class="muted">{{.Str.QBTAPIKeyConfigured}}</p>
+      <section class="panel panel-narrow" aria-labelledby="rpc-secret-title">
+        <h2 id="rpc-secret-title">{{.Str.SettingsSectionRPCSecret}}</h2>
+        <p class="muted">{{.Str.RPCSecretLede}}</p>
+        {{if .RPCSecret.Configured}}
+        <p class="muted">{{.Str.RPCSecretConfigured}}</p>
         <div class="credential-row">
           <div class="credential-main">
-            <span class="credential-label">{{.Str.QBTAPIKeySecretLabel}}</span>
-            <code id="qbt-api-key-value" class="credential-value" data-credential-value>{{.QBTAPIKey.Hint}}</code>
-            {{if not .QBTAPIKey.Secret}}<small class="muted">{{.Str.QBTAPIKeySecretUnavailable}}</small>{{end}}
+            <span class="credential-label">{{.Str.RPCSecretSecretLabel}}</span>
+            <code id="rpc-secret-value" class="credential-value" data-credential-value>{{.RPCSecret.Hint}}</code>
+            {{if not .RPCSecret.Secret}}<small class="muted">{{.Str.RPCSecretSecretUnavailable}}</small>{{end}}
           </div>
-          {{if .QBTAPIKey.Secret}}<button class="button button-secondary" type="button" aria-pressed="false" aria-controls="qbt-api-key-value" data-credential-toggle data-show-label="{{.Str.CredentialShowButton}}" data-hide-label="{{.Str.CredentialHideButton}}">{{.Str.CredentialShowButton}}</button>{{end}}
-          {{if .QBTAPIKey.Secret}}<button class="credential-copy iconfont" type="button" aria-label="{{.Str.CredentialCopyButton}}" title="{{.Str.CredentialCopyButton}}" data-copy-value="{{.QBTAPIKey.Secret}}" data-copy-label="{{.Str.CredentialCopyButton}}" data-copied-label="{{.Str.CredentialCopied}}" data-copy-failed-label="{{.Str.CredentialCopyFailed}}">⧉</button>{{end}}
+          {{if .RPCSecret.Secret}}<button class="button button-secondary" type="button" aria-pressed="false" aria-controls="rpc-secret-value" data-credential-toggle data-show-label="{{.Str.CredentialShowButton}}" data-hide-label="{{.Str.CredentialHideButton}}">{{.Str.CredentialShowButton}}</button>{{end}}
+          {{if .RPCSecret.Secret}}<button class="credential-copy iconfont" type="button" aria-label="{{.Str.CredentialCopyButton}}" title="{{.Str.CredentialCopyButton}}" data-copy-value="{{.RPCSecret.Secret}}" data-copy-label="{{.Str.CredentialCopyButton}}" data-copied-label="{{.Str.CredentialCopied}}" data-copy-failed-label="{{.Str.CredentialCopyFailed}}">⧉</button>{{end}}
         </div>
         <dl class="credential-meta">
-          <div><dt>{{.Str.QBTAPIKeyGeneratedLabel}}</dt><dd>{{localTime .QBTAPIKey.GeneratedAt}}</dd></div>
+          <div><dt>{{.Str.RPCSecretGeneratedLabel}}</dt><dd>{{localTime .RPCSecret.GeneratedAt}}</dd></div>
         </dl>
         <div class="action-bar">
-          <form action="/settings/qbt-api-key/revoke" method="post" data-confirm="{{.Str.QBTAPIKeyRevokeConfirm}}">
+          <form action="/settings/rpc-secret/revoke" method="post" data-confirm="{{.Str.RPCSecretRevokeConfirm}}">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-            <input type="hidden" name="expected_version" value="{{.QBTAPIKey.RowVersion}}">
-            <button class="button button-danger" type="submit">{{.Str.QBTAPIKeyRevokeButton}}</button>
+            <input type="hidden" name="expected_version" value="{{.RPCSecret.RowVersion}}">
+            <button class="button button-danger" type="submit">{{.Str.RPCSecretRevokeButton}}</button>
           </form>
         </div>
         {{else}}
-        <p class="muted">{{.Str.QBTAPIKeyNotConfigured}}</p>
-        <form action="/settings/qbt-api-key/generate" method="post">
+        <p class="muted">{{.Str.RPCSecretNotConfigured}}</p>
+        <form action="/settings/rpc-secret/generate" method="post">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-          <button class="button button-secondary" type="submit">{{.Str.QBTAPIKeyGenerateButton}}</button>
+          <button class="button button-secondary" type="submit">{{.Str.RPCSecretGenerateButton}}</button>
         </form>
         {{end}}
       </section>

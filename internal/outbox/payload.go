@@ -110,7 +110,7 @@ func BuildTestPayload(eventID string, endpointID int64, endpointName string, occ
 	return payload, nil
 }
 
-// downloadProgress mirrors the qBittorrent projection where it applies and
+// downloadProgress mirrors the shared projection where it applies and
 // falls back to qbit progress for states the projection cannot map.
 func downloadProgress(download domain.Download) float64 {
 	if projection, err := domain.Project(download); err == nil {

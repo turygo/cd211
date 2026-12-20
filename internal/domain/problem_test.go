@@ -24,6 +24,7 @@ func TestProblemCatalogIsCompleteAndActionable(t *testing.T) {
 		ProblemLocalFilesystemUnavailableTimeout,
 		ProblemLocalPermissionDenied,
 		ProblemLocalPathUnsafe,
+		ProblemUnsafeExecutable,
 		ProblemLocalContentLayoutInvalid,
 		ProblemLocalVerificationFailed,
 		ProblemLocalVerificationTimeout,

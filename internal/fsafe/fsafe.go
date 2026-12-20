@@ -27,6 +27,8 @@ type ExpectedContent struct {
 	CandidateName string
 	MultiFile     bool
 	Files         []ExpectedFile
+	// CheckExecutables 在完成验证时启用；暂存路径的结构检查无需读取文件。
+	CheckExecutables bool
 }
 
 // VerifiedContent is the checked content path together with the number of bytes
@@ -104,6 +106,7 @@ const (
 	OperationResolveCandidate          Operation = "resolve_candidate"
 	OperationMeasureContent            Operation = "measure_content"
 	OperationVerifyManifest            Operation = "verify_manifest"
+	OperationInspectExecutable         Operation = "inspect_executable"
 	OperationApplyFilePlan             Operation = "apply_file_plan"
 )
 
@@ -799,7 +802,7 @@ func (v *Verifier) Verify(savePath string, expected ExpectedContent) (VerifiedCo
 		if err != nil {
 			return VerifiedContent{}, classifyCandidateRootFailure(err)
 		}
-		size, verifyErr := verifyManifest(saveRoot, expected.Files)
+		size, verifyErr := v.verifyManifest(saveRoot, expected.Files, expected.CheckExecutables)
 		if verifyErr != nil {
 			return VerifiedContent{}, verifyErr
 		}
@@ -815,10 +818,9 @@ func (v *Verifier) Verify(savePath string, expected ExpectedContent) (VerifiedCo
 		if !info.Mode().IsRegular() {
 			return VerifiedContent{}, failure(FailureLayout, OperationInspectCandidate, errors.New("single-file candidate is not a regular file"))
 		}
-		if len(expected.Files) > 0 {
-			if len(expected.Files) != 1 || !validManifestPath(expected.Files[0].RelativePath) ||
-				expected.Files[0].Size < 0 || info.Size() != expected.Files[0].Size {
-				return VerifiedContent{}, failure(FailureLayout, OperationVerifyManifest, errors.New("single-file manifest does not match candidate"))
+		if expected.CheckExecutables {
+			if err := v.inspectExecutableFile(candidate, info); err != nil {
+				return VerifiedContent{}, err
 			}
 		}
 		return VerifiedContent{Path: candidatePath, Size: info.Size()}, nil
@@ -827,15 +829,20 @@ func (v *Verifier) Verify(savePath string, expected ExpectedContent) (VerifiedCo
 		return VerifiedContent{}, failure(FailureLayout, OperationInspectCandidate, errors.New("multi-file candidate is not a directory"))
 	}
 	if len(expected.Files) == 0 {
-		size, err := treeSize(candidate)
+		size, err := v.walkContent(candidate, expected.CheckExecutables, true)
 		if err != nil {
 			return VerifiedContent{}, err
 		}
 		return VerifiedContent{Path: candidatePath, Size: size}, nil
 	}
-	size, err := verifyManifest(candidate, expected.Files)
+	size, err := v.verifyManifest(candidate, expected.Files, false)
 	if err != nil {
 		return VerifiedContent{}, err
+	}
+	if expected.CheckExecutables {
+		if _, err := v.walkContent(candidate, true, false); err != nil {
+			return VerifiedContent{}, err
+		}
 	}
 	return VerifiedContent{Path: candidatePath, Size: size}, nil
 }
@@ -881,11 +888,14 @@ func (v *Verifier) inspectCandidate(savePath, name string) (string, string, os.F
 	if !strictlyWithin(saveRoot, candidate) || !strictlyWithin(v.localRoot, candidate) {
 		return "", "", nil, failure(FailureUnsafe, OperationResolveCandidate, errors.New("candidate escapes configured roots"))
 	}
-	info, err = os.Stat(candidate)
+	resolvedInfo, err := os.Stat(candidate)
 	if err != nil {
 		return "", "", nil, classifyFailure(OperationInspectCandidate, FailureTransient, fmt.Errorf("fsafe: inspect resolved candidate: %w", err))
 	}
-	return candidatePath, candidate, info, nil
+	if !os.SameFile(info, resolvedInfo) {
+		return "", "", nil, failure(FailureUnsafe, OperationInspectCandidate, errors.New("candidate changed during inspection"))
+	}
+	return candidatePath, candidate, resolvedInfo, nil
 }
 
 // UnknownContent is the verified shape of magnet content whose file-vs-folder
@@ -908,7 +918,7 @@ func (v *Verifier) VerifyUnknownType(savePath, name string) (UnknownContent, err
 		return UnknownContent{}, err
 	}
 	if info.IsDir() {
-		size, err := treeSize(candidate)
+		size, err := v.walkContent(candidate, true, true)
 		if err != nil {
 			return UnknownContent{}, err
 		}
@@ -917,13 +927,22 @@ func (v *Verifier) VerifyUnknownType(savePath, name string) (UnknownContent, err
 	if !info.Mode().IsRegular() {
 		return UnknownContent{}, failure(FailureUnsafe, OperationInspectCandidate, errors.New("candidate is not a regular file or directory"))
 	}
+	if err := v.inspectExecutableFile(candidate, info); err != nil {
+		return UnknownContent{}, err
+	}
 	return UnknownContent{Path: candidatePath, Size: info.Size(), MultiFile: false}, nil
 }
 
-// treeSize 汇总根目录下的普通文件大小，并拒绝链接和特殊文件。
-func treeSize(root string) (int64, error) {
+// walkContent 拒绝链接和特殊文件，并按需要校验可执行文件或汇总大小。
+func (v *Verifier) walkContent(root string, checkExecutables, measure bool) (int64, error) {
+	var localRoot *os.Root
+	defer func() {
+		if localRoot != nil {
+			_ = localRoot.Close()
+		}
+	}()
 	var total int64
-	err := filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -937,12 +956,33 @@ func treeSize(root string) (int64, error) {
 		if err != nil {
 			return err
 		}
-		total += info.Size()
+		if !info.Mode().IsRegular() {
+			return failure(FailureUnsafe, OperationMeasureContent, errors.New("content changed during inspection"))
+		}
+		if checkExecutables {
+			if ExecutableFilename(name) {
+				return ErrUnsafeExecutable
+			}
+			if info.Size() >= dosHeaderSize {
+				if localRoot == nil {
+					localRoot, err = os.OpenRoot(v.localRoot)
+					if err != nil {
+						return classifyFailure(OperationInspectExecutable, FailureTransient, err)
+					}
+				}
+				if err := v.inspectPE(localRoot, name, info); err != nil {
+					return err
+				}
+			}
+		}
+		if measure {
+			total += info.Size()
+		}
 		return nil
 	})
 	if err != nil {
 		var typed *Failure
-		if errors.As(err, &typed) {
+		if errors.Is(err, ErrUnsafeExecutable) || errors.As(err, &typed) {
 			return 0, err
 		}
 		return 0, classifyFailure(OperationMeasureContent, FailureTransient, fmt.Errorf("fsafe: measure content: %w", err))
@@ -956,7 +996,7 @@ func validManifestPath(relative string) bool {
 		!strings.ContainsAny(relative, "\\\x00") && utf8.ValidString(relative) &&
 		!strings.ContainsFunc(relative, unicode.IsControl)
 }
-func verifyManifest(root string, files []ExpectedFile) (int64, error) {
+func (v *Verifier) verifyManifest(root string, files []ExpectedFile, checkExecutables bool) (int64, error) {
 	var total int64
 	seen := make(map[string]struct{}, len(files))
 	for _, expected := range files {
@@ -985,6 +1025,11 @@ func verifyManifest(root string, files []ExpectedFile) (int64, error) {
 			if index == len(parts)-1 {
 				if !info.Mode().IsRegular() || info.Size() != expected.Size {
 					return 0, failure(FailureLayout, OperationVerifyManifest, errors.New("manifest file is not an exact regular file"))
+				}
+				if checkExecutables {
+					if err := v.inspectExecutableFile(current, info); err != nil {
+						return 0, err
+					}
 				}
 			}
 		}

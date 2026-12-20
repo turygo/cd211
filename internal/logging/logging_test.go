@@ -167,7 +167,7 @@ func TestMiddlewareRedactsAndCapturesOneCompletion(t *testing.T) {
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write([]byte(`{"error":"Conflict"}`))
 	}))
-	req := httptest.NewRequest(http.MethodPost, "/api/v2/torrents/add?token=do-not-log", nil)
+	req := httptest.NewRequest(http.MethodPost, "/aria2/tv/jsonrpc?token=do-not-log", nil)
 	req.Header.Set("Authorization", "Bearer do-not-log")
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 	var record map[string]any
@@ -186,11 +186,9 @@ func TestMiddlewareEmitsBoundaryAuthResults(t *testing.T) {
 	tests := []struct {
 		name, surface, attempt, principal, mode string
 	}{
-		{"basic", "qbt", "basic", "operator", "basic"},
-		{"qbt key", "qbt", "qbt_key", "qbt_client", "qbt_key"},
+		{"RPC secret", "aria2", "rpc_secret", "aria2_client", "rpc_secret"},
 		{"native token", "native", "native_token", "native_client", "native_token"},
 		{"web session", "web", "session", "operator", "session"},
-		{"qB session", "qbt", "session", "qbt_client", "session"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -223,10 +221,10 @@ func TestMiddlewareEmitsFailedAuthorizationAttemptWithoutSecrets(t *testing.T) {
 	var out bytes.Buffer
 	logger := slog.New(&safeHandler{Handler: slog.NewJSONHandler(&out, nil)})
 	handler := Middleware(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		SetAuthAttempt(r, "qbt", "authorization")
+		SetAuthAttempt(r, "aria2", "authorization")
 		w.WriteHeader(http.StatusForbidden)
 	}))
-	req := httptest.NewRequest(http.MethodGet, "/api/v2/app/version?token=do-not-log", nil)
+	req := httptest.NewRequest(http.MethodGet, "/aria2/tv/rpc?token=do-not-log", nil)
 	req.Header.Set("Authorization", "Bearer do-not-log")
 	req.AddCookie(&http.Cookie{Name: "SID", Value: "sid-do-not-log"})
 	handler.ServeHTTP(httptest.NewRecorder(), req)
@@ -235,7 +233,7 @@ func TestMiddlewareEmitsFailedAuthorizationAttemptWithoutSecrets(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &record); err != nil {
 		t.Fatal(err)
 	}
-	if record["auth_surface"] != "qbt" || record["auth_attempt"] != "authorization" ||
+	if record["auth_surface"] != "aria2" || record["auth_attempt"] != "authorization" ||
 		record["auth_principal"] != "anonymous" || record["auth_mode"] != "none" {
 		t.Fatalf("failed auth fields = %#v", record)
 	}

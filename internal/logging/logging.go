@@ -593,7 +593,7 @@ func Middleware(logger *slog.Logger, next http.Handler) http.Handler {
 }
 func isPreviewPath(path string) bool {
 	switch path {
-	case "/api/v2/torrents/add", "/healthz", "/readyz", "/api/v2/app/version", "/api/v2/app/webapiVersion":
+	case "/healthz", "/readyz":
 		return true
 	}
 	return false

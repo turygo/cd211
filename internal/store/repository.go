@@ -457,6 +457,10 @@ func (s *Store) SetSavePaths(ctx context.Context, hashes []string, savePath stri
 }
 
 func (s *Store) SetSavePath(ctx context.Context, hash, savePath string, version int64, now time.Time) error {
+	return s.setSavePath(ctx, hash, savePath, version, now, nil)
+}
+
+func (s *Store) setSavePath(ctx context.Context, hash, savePath string, version int64, now time.Time, task *AriaTask) error {
 	if hash == "" || savePath == "" || now.IsZero() || version < 0 {
 		return ErrInvalidTransition
 	}
@@ -464,22 +468,25 @@ func (s *Store) SetSavePath(ctx context.Context, hash, savePath string, version 
 	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
+	if task != nil {
+		if _, err := guardAriaTask(ctx, tx, *task); err != nil {
+			return err
+		}
+	}
 	queries := s.queries.WithTx(tx)
 	workspacePath, workspaceErr := fsafe.WorkspacePath(savePath, hash)
 	if workspaceErr != nil {
-		_ = tx.Rollback()
 		return ErrInvalidTransition
 	}
 	updated, err := queries.UpdateDownloadSavePath(ctx, storedb.UpdateDownloadSavePathParams{SavePath: savePath, WorkspacePath: nullableString(workspacePath), UpdatedAt: now, Hash: hash, ExpectedRowVersion: version})
 	if err != nil {
-		_ = tx.Rollback()
 		if destinationConstraint(err) {
 			return ErrDestinationConflict
 		}
 		return err
 	}
 	if updated != 1 {
-		_ = tx.Rollback()
 		return ErrInvalidTransition
 	}
 	return s.commitMutationTx(tx, true)
@@ -749,13 +756,12 @@ func (s *Store) Start(ctx context.Context, hash string, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("begin start: %w", err)
 	}
-	queries := s.queries.WithTx(tx)
-	updated, err := queries.StartDownload(ctx, storedb.StartDownloadParams{Now: now, Hash: hash})
+	updated, err := startDownload(ctx, s.queries.WithTx(tx), hash, now)
 	if err != nil {
 		_ = tx.Rollback()
-		return fmt.Errorf("start download: %w", err)
+		return err
 	}
-	if updated == 0 {
+	if !updated {
 		_ = tx.Rollback()
 		download, getErr := s.GetDownload(ctx, hash)
 		if getErr != nil {
@@ -767,24 +773,29 @@ func (s *Store) Start(ctx context.Context, hash string, now time.Time) error {
 		}
 		return ErrInvalidTransition
 	}
-	row, err := queries.GetDownload(ctx, hash)
-	if err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("read started download: %w", err)
-	}
-	download, err := downloadFromDB(row)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if err := emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, domain.StateStopped, download); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
 	if err := s.commitEventTx(tx, true); err != nil {
 		return fmt.Errorf("commit start: %w", err)
 	}
 	return nil
+}
+
+func startDownload(ctx context.Context, queries *storedb.Queries, hash string, now time.Time) (bool, error) {
+	updated, err := queries.StartDownload(ctx, storedb.StartDownloadParams{Now: now, Hash: hash})
+	if err != nil {
+		return false, fmt.Errorf("start download: %w", err)
+	}
+	if updated == 0 {
+		return false, nil
+	}
+	row, err := queries.GetDownload(ctx, hash)
+	if err != nil {
+		return false, fmt.Errorf("read started download: %w", err)
+	}
+	download, err := downloadFromDB(row)
+	if err != nil {
+		return false, err
+	}
+	return true, emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, domain.StateStopped, download)
 }
 
 // Retry resumes a failed workflow or a cleanup intent blocked by operator
@@ -805,7 +816,23 @@ func (s *Store) Retry(ctx context.Context, hash string, target domain.State, now
 	if err != nil {
 		return fmt.Errorf("begin retry: %w", err)
 	}
-	queries := s.queries.WithTx(tx)
+	updated, err := retryDownload(ctx, s.queries.WithTx(tx), hash, target, now)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if !updated {
+		_ = tx.Rollback()
+		return s.intentMiss(ctx, hash, "")
+	}
+	if err := s.commitEventTx(tx, !cleanup); err != nil {
+		return fmt.Errorf("commit retry: %w", err)
+	}
+	return nil
+}
+
+func retryDownload(ctx context.Context, queries *storedb.Queries, hash string, target domain.State, now time.Time) (bool, error) {
+	cleanup := target == domain.StateCancelRequested || target == domain.StateDeleteRequested
 	var (
 		updated int64
 		runErr  error
@@ -816,38 +843,24 @@ func (s *Store) Retry(ctx context.Context, hash string, target domain.State, now
 		updated, runErr = queries.RetryDownload(ctx, storedb.RetryDownloadParams{State: string(target), Now: now, Hash: hash})
 	}
 	if runErr != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("retry download: %w", runErr)
+		return false, fmt.Errorf("retry download: %w", runErr)
 	}
 	if updated == 0 {
-		_ = tx.Rollback()
-		return s.intentMiss(ctx, hash, "")
+		return false, nil
 	}
 	row, err := queries.GetDownload(ctx, hash)
 	if err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("read retried download: %w", err)
+		return false, fmt.Errorf("read retried download: %w", err)
 	}
-	// The retry transition is pre-authorized by CanTransition and the row was
-	// valid in its pre-update state; phase prerequisites such as
-	// cloud_result_path are materialized when the workflow runs the target
-	// phase, so the event payload is built from a structurally converted row
-	// rather than one gated by full domain validation.
+	// 重试阶段所需的字段由工作流补齐；此处只验证行结构以生成事件。
 	download, err := downloadRow(row)
 	if err != nil {
-		_ = tx.Rollback()
-		return err
+		return false, err
 	}
-	if !cleanup {
-		if err := emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, domain.StateFailed, download); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
+	if cleanup {
+		return true, nil
 	}
-	if err := s.commitEventTx(tx, !cleanup); err != nil {
-		return fmt.Errorf("commit retry: %w", err)
-	}
-	return nil
+	return true, emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, domain.StateFailed, download)
 }
 
 // Pause requests cleanup of active upstream work while retaining enough
@@ -874,12 +887,12 @@ func (s *Store) Pause(ctx context.Context, hash string, now time.Time) error {
 		_ = tx.Rollback()
 		return err
 	}
-	updated, err := queries.PauseDownload(ctx, storedb.PauseDownloadParams{Now: now, Hash: hash})
+	updated, err := pauseDownload(ctx, queries, before, now)
 	if err != nil {
 		_ = tx.Rollback()
-		return fmt.Errorf("pause download: %w", err)
+		return err
 	}
-	if updated == 0 {
+	if !updated {
 		_ = tx.Rollback()
 		row, getErr := s.GetDownload(ctx, hash)
 		if getErr != nil {
@@ -890,24 +903,29 @@ func (s *Store) Pause(ctx context.Context, hash string, now time.Time) error {
 		}
 		return ErrInvalidTransition
 	}
-	row, err := queries.GetDownload(ctx, hash)
-	if err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("read paused download: %w", err)
-	}
-	download, err := downloadFromDB(row)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if err := emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, before.State, download); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
 	if err := s.commitEventTx(tx, true); err != nil {
 		return fmt.Errorf("commit pause: %w", err)
 	}
 	return nil
+}
+
+func pauseDownload(ctx context.Context, queries *storedb.Queries, before domain.Download, now time.Time) (bool, error) {
+	updated, err := queries.PauseDownload(ctx, storedb.PauseDownloadParams{Now: now, Hash: before.Hash})
+	if err != nil {
+		return false, fmt.Errorf("pause download: %w", err)
+	}
+	if updated == 0 {
+		return false, nil
+	}
+	row, err := queries.GetDownload(ctx, before.Hash)
+	if err != nil {
+		return false, fmt.Errorf("read paused download: %w", err)
+	}
+	download, err := downloadFromDB(row)
+	if err != nil {
+		return false, err
+	}
+	return true, emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, before.State, download)
 }
 
 // Cancel requests cancellation of active or stopped downloads. A real
@@ -1010,33 +1028,35 @@ func (s *Store) RequestDelete(ctx context.Context, hashes []string, deleteFiles 
 			_ = tx.Rollback()
 			return err
 		}
-		if _, err := queries.RequestDelete(ctx, storedb.RequestDeleteParams{DeleteFilesRequested: boolInteger(deleteFiles), Now: now, Hash: hash}); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("request delete: %w", err)
-		}
-		if before.State == domain.StateDeleteRequested || before.State == domain.StateDeleted {
-			continue
-		}
-		row, err := queries.GetDownload(ctx, hash)
-		if err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("read delete request: %w", err)
-		}
-		download, err := downloadFromDB(row)
+		changed, err := requestDeleteDownload(ctx, queries, before, deleteFiles, now)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
 		}
-		if err := emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, before.State, download); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		emitted = true
+		emitted = emitted || changed
 	}
 	if err := s.commitEventTx(tx, emitted); err != nil {
 		return fmt.Errorf("commit delete request: %w", err)
 	}
 	return nil
+}
+
+func requestDeleteDownload(ctx context.Context, queries *storedb.Queries, before domain.Download, deleteFiles bool, now time.Time) (bool, error) {
+	if _, err := queries.RequestDelete(ctx, storedb.RequestDeleteParams{DeleteFilesRequested: boolInteger(deleteFiles), Now: now, Hash: before.Hash}); err != nil {
+		return false, fmt.Errorf("request delete: %w", err)
+	}
+	if before.State == domain.StateDeleteRequested || before.State == domain.StateDeleted {
+		return false, nil
+	}
+	row, err := queries.GetDownload(ctx, before.Hash)
+	if err != nil {
+		return false, fmt.Errorf("read delete request: %w", err)
+	}
+	download, err := downloadFromDB(row)
+	if err != nil {
+		return false, err
+	}
+	return true, emitDownloadEvent(ctx, queries, outbox.EventTypeStateChanged, before.State, download)
 }
 
 // ClaimDue atomically leases the earliest due unleased workflow item.
@@ -1336,7 +1356,8 @@ func nullableTime(value *time.Time) sql.NullTime {
 	if value == nil {
 		return sql.NullTime{}
 	}
-	return sql.NullTime{Time: *value, Valid: true}
+	// SQLite 按文本比较到期时间，写入时必须和 ClaimDue 的 UTC 参数使用相同时区。
+	return sql.NullTime{Time: value.UTC(), Valid: true}
 }
 
 func nullTime(value sql.NullTime) *time.Time {

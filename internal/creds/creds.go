@@ -1,6 +1,4 @@
-// Package creds owns the fixed operator identity and the changeable,
-// durably hashed operator password shared by the Web UI and the
-// qBittorrent-compatible API.
+// Package creds 管理 Web 界面的操作员身份和密码。
 package creds
 
 import (

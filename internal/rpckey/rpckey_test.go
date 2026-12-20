@@ -1,4 +1,4 @@
-package qbtkey
+package rpckey
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ func TestGenerateShapeHintAndVerify(t *testing.T) {
 	if got, want := len(secret), SecretLength; got != want {
 		t.Errorf("generated secret length = %d, want %d", got, want)
 	}
-	if got, want := Hint(secret), "qbt_…"+string(secret[len(secret)-HintSuffix:]); got != want {
+	if got, want := Hint(secret), "rpc_…"+string(secret[len(secret)-HintSuffix:]); got != want {
 		t.Errorf("Hint() = %q, want %q", got, want)
 	}
 	digest := Hash(secret)
@@ -31,7 +31,7 @@ func TestGenerateShapeHintAndVerify(t *testing.T) {
 	if !Verify(secret, digest) {
 		t.Error("Verify() rejected the generated secret")
 	}
-	if Verify(Secret(string(secret)+"x"), digest) || Verify(Secret("qbt_"+string(secret[4:])), digest[:31]) {
+	if Verify(Secret(string(secret)+"x"), digest) || Verify(Secret("rpc_"+string(secret[4:])), digest[:31]) {
 		t.Error("Verify() accepted malformed secret or digest")
 	}
 }
@@ -43,11 +43,11 @@ func TestValidRejectsMalformedShapes(t *testing.T) {
 	}
 	cases := []Secret{
 		"",
-		"qbt_",
+		"rpc_",
 		Secret(string(valid)[:len(valid)-1]),
-		Secret("qbt_" + strings.Repeat("A", 42) + "!"),
-		Secret("QBT_" + string(valid[4:])),
-		Secret("qbt-" + string(valid[4:])),
+		Secret("rpc_" + strings.Repeat("A", 42) + "!"),
+		Secret("RPC_" + string(valid[4:])),
+		Secret("rpc-" + string(valid[4:])),
 	}
 	for _, tc := range cases {
 		if Valid(tc) {
@@ -61,10 +61,10 @@ func TestValidRejectsMalformedShapes(t *testing.T) {
 
 func TestSentinelErrorsAreDistinctAndExplicit(t *testing.T) {
 	if errors.Is(ErrNotFound, ErrConflict) || errors.Is(ErrConflict, ErrNotFound) {
-		t.Fatal("qBittorrent API key sentinel errors must be distinct")
+		t.Fatal("aria2 RPC secret sentinel errors must be distinct")
 	}
-	if !strings.Contains(ErrNotFound.Error(), "qBittorrent API key") ||
-		!strings.Contains(ErrConflict.Error(), "qBittorrent API key") {
-		t.Fatal("qBittorrent API key errors must identify their domain")
+	if !strings.Contains(ErrNotFound.Error(), "aria2 RPC secret") ||
+		!strings.Contains(ErrConflict.Error(), "aria2 RPC secret") {
+		t.Fatal("aria2 RPC secret errors must identify their domain")
 	}
 }

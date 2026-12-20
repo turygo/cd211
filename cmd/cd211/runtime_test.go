@@ -343,8 +343,7 @@ func TestManagerApplyRejectsRebuildAfterShutdown(t *testing.T) {
 	}
 }
 
-// TestConfiguredRuntimeMountsAPIs verifies that the built runtime keeps the
-// native and qBittorrent authentication boundaries independent.
+// 原生令牌与下载器 RPC 密钥互不通用。
 func TestConfiguredRuntimeMountsAPIs(t *testing.T) {
 	ctx := context.Background()
 	st := openApplyStore(t)
@@ -371,28 +370,7 @@ func TestConfiguredRuntimeMountsAPIs(t *testing.T) {
 		t.Fatalf("configured readyz = %d %q, want 200 ready", ready.Code, ready.Body.String())
 	}
 
-	// Only the exact POST login mount is public; every other qB request enters
-	// the prefix-wide authentication boundary.
 	recorder := httptest.NewRecorder()
-	root.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v2/auth/login", nil))
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("qB login GET status = %d, want 403", recorder.Code)
-	}
-	recorder = httptest.NewRecorder()
-	root.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v2/auth/login/", nil))
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("qB login trailing slash status = %d, want 403", recorder.Code)
-	}
-	loginRequest := httptest.NewRequest(http.MethodPost, "/api/v2/auth/login", strings.NewReader("username=user&password=wrong"))
-	loginRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	recorder = httptest.NewRecorder()
-	root.ServeHTTP(recorder, loginRequest)
-	if recorder.Code != http.StatusOK || recorder.Body.String() != "Fails." {
-		t.Fatalf("qB login POST = %d %q, want public login response", recorder.Code, recorder.Body.String())
-	}
-
-	// Without a configured API token every /api/v1/* request is the stable 401.
-	recorder = httptest.NewRecorder()
 	root.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/downloads/0123456789abcdef0123456789abcdef01234567", nil))
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("native api status = %d, want 401; body=%q", recorder.Code, recorder.Body.String())
@@ -404,22 +382,29 @@ func TestConfiguredRuntimeMountsAPIs(t *testing.T) {
 		t.Errorf("native api body = %q, want unauthorized JSON", recorder.Body.String())
 	}
 
-	qbtSecret, err := st.GenerateQBTAPIKey(ctx, time.Now().UTC())
+	secret, err := st.GenerateRPCSecret(ctx, time.Now().UTC())
 	if err != nil {
-		t.Fatalf("GenerateQBTAPIKey: %v", err)
+		t.Fatal(err)
+	}
+	if _, err = st.UpsertCategory(ctx, domain.Category{Name: "tv", CloudPath: "/torrents/tv", SavePath: filepath.Join(cfg.LocalRoot, "tv"), Enabled: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, body, want string }{
+		{"/aria2/tv/jsonrpc", `{"jsonrpc":"2.0","id":1,"method":"aria2.getVersion","params":["token:invalid"]}`, `"Unauthorized"`},
+		{"/aria2/tv/jsonrpc", `{"jsonrpc":"2.0","id":2,"method":"aria2.getVersion","params":["token:` + string(secret) + `"]}`, `"version":"1.37.0"`},
+		{"/aria2/tv/rpc", `<methodCall><methodName>aria2.getGlobalOption</methodName><params><param><value><string>token:` + string(secret) + `</string></value></param></params></methodCall>`, filepath.Join(cfg.LocalRoot, "tv")},
+	} {
+		resp := httptest.NewRecorder()
+		root.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		if resp.Code != 200 || !strings.Contains(resp.Body.String(), tc.want) {
+			t.Fatalf("%s: %d %s", tc.path, resp.Code, resp.Body.String())
+		}
 	}
 	recorder = httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/v2/app/version", nil)
-	request.Header.Set("Authorization", "Bearer "+string(qbtSecret))
-	root.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("qBittorrent Bearer status = %d, want 200; body=%q", recorder.Code, recorder.Body.String())
-	}
-	recorder = httptest.NewRecorder()
-	request = httptest.NewRequest(http.MethodGet, "/api/v2/unknown", nil)
-	request.Header.Set("Authorization", "Bearer "+string(qbtSecret))
-	root.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("authenticated unknown qB route = %d, want 404", recorder.Code)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/downloads/0123456789abcdef0123456789abcdef01234567", nil)
+	req.Header.Set("Authorization", "Bearer "+string(secret))
+	root.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("RPC key accepted on native endpoint: %d", recorder.Code)
 	}
 }

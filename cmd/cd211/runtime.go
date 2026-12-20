@@ -10,11 +10,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/turygo/cd211/internal/aria2"
 	"github.com/turygo/cd211/internal/clouddrive"
 	"github.com/turygo/cd211/internal/creds"
 	"github.com/turygo/cd211/internal/domain"
 	"github.com/turygo/cd211/internal/fsafe"
-	"github.com/turygo/cd211/internal/httpapi"
 	"github.com/turygo/cd211/internal/logging"
 	"github.com/turygo/cd211/internal/nativeapi"
 	"github.com/turygo/cd211/internal/reconcile"
@@ -233,13 +233,7 @@ func (m *manager) build(ctx context.Context, cfg settings.Config) (*runtime, err
 	if err != nil {
 		return nil, fmt.Errorf("submission service: %w", err)
 	}
-	api, err := httpapi.New(httpapi.Config{
-		CloudRoot: cfg.CloudRoot, LocalRoot: cfg.LocalRoot,
-		TorrentLimits: limits, MaxRequestBytes: int64(limits.MaxInputBytes) + 64<<10,
-	}, credentials, m.store, m.sessions, m.clock, coord, files, service, m.store)
-	if err != nil {
-		return nil, fmt.Errorf("httpapi: %w", err)
-	}
+	rpc := aria2.New(m.store, service, files, m.clock, coord, limits.MaxInputBytes)
 	nativeAuth, err := nativeapi.NewAuth(m.store)
 	if err != nil {
 		return nil, fmt.Errorf("nativeapi auth: %w", err)
@@ -263,7 +257,7 @@ func (m *manager) build(ctx context.Context, cfg settings.Config) (*runtime, err
 	ui, err := web.New(uiConfig, credentials, m.store, m.sessions, m.clock, coord, cloud, files, web.SettingsDeps{
 		Store:   m.store,
 		Tokens:  m.store,
-		QBTKeys: m.store,
+		RPCKeys: m.store,
 		Dial:    nil,
 		Apply:   m.Apply,
 	}, m.store)
@@ -283,9 +277,8 @@ func (m *manager) build(ctx context.Context, cfg settings.Config) (*runtime, err
 	root := http.NewServeMux()
 	root.Handle("/healthz", health)
 	root.Handle("/readyz", health)
-	root.Handle("POST /api/v2/auth/login", api.LoginHandler())
+	root.Handle("POST /aria2/{category}/{protocol}", rpc)
 	root.Handle("/api/v1/", nativeHandler)
-	root.Handle("/api/v2/", api)
 	root.Handle("/setup", http.RedirectHandler("/", http.StatusSeeOther))
 	root.Handle("/", ui)
 
@@ -335,7 +328,7 @@ func setupModeMux(setup http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", plainTextHandler(http.StatusOK, "ok\n"))
 	mux.Handle("/readyz", plainTextHandler(http.StatusServiceUnavailable, "not ready\n"))
-	mux.Handle("/api/v2/", plainTextHandler(http.StatusServiceUnavailable, "setup in progress\n"))
+	mux.Handle("/aria2/", plainTextHandler(http.StatusServiceUnavailable, "setup in progress\n"))
 	mux.Handle("/api/v1/", http.HandlerFunc(setupAPIUnavailable))
 	mux.Handle("/setup", setup)
 	mux.Handle("/setup/", setup)

@@ -108,8 +108,8 @@ func TestSetupModeMux(t *testing.T) {
 	}{
 		{name: "healthz", method: http.MethodGet, path: "/healthz", wantStatus: http.StatusOK, wantBody: "ok\n"},
 		{name: "readyz", method: http.MethodGet, path: "/readyz", wantStatus: http.StatusServiceUnavailable, wantBody: "not ready\n"},
-		{name: "api root", method: http.MethodGet, path: "/api/v2/", wantStatus: http.StatusServiceUnavailable, wantBody: "setup in progress\n"},
-		{name: "api sub", method: http.MethodPost, path: "/api/v2/downloads", wantStatus: http.StatusServiceUnavailable, wantBody: "setup in progress\n"},
+		{name: "XML-RPC", method: http.MethodPost, path: "/aria2/sonarr/rpc", wantStatus: http.StatusServiceUnavailable, wantBody: "setup in progress\n"},
+		{name: "JSON-RPC", method: http.MethodPost, path: "/aria2/bangumi/jsonrpc", wantStatus: http.StatusServiceUnavailable, wantBody: "setup in progress\n"},
 		{name: "native api", method: http.MethodGet, path: "/api/v1/downloads", wantStatus: http.StatusServiceUnavailable, wantBody: "{\"error\":{\"code\":\"setup_incomplete\",\"message\":\"Setup is incomplete\"}}\n"},
 		{name: "native api sub", method: http.MethodPost, path: "/api/v1/downloads/0123456789abcdef0123456789abcdef01234567", wantStatus: http.StatusServiceUnavailable, wantBody: "{\"error\":{\"code\":\"setup_incomplete\",\"message\":\"Setup is incomplete\"}}\n"},
 		{name: "root redirects", method: http.MethodGet, path: "/", wantStatus: http.StatusSeeOther, wantLocation: "/setup"},

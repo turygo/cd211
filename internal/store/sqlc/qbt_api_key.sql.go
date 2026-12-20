@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const activateQBTAPIKey = `-- name: ActivateQBTAPIKey :execrows
+const activateRPCSecret = `-- name: ActivateRPCSecret :execrows
 UPDATE qbt_api_key
 SET
     key_hash = ?1,
@@ -24,7 +24,7 @@ WHERE id = 1
   AND active = 0
 `
 
-type ActivateQBTAPIKeyParams struct {
+type ActivateRPCSecretParams struct {
 	KeyHash   []byte    `json:"key_hash"`
 	KeyHint   string    `json:"key_hint"`
 	KeySecret string    `json:"key_secret"`
@@ -32,8 +32,8 @@ type ActivateQBTAPIKeyParams struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func (q *Queries) ActivateQBTAPIKey(ctx context.Context, arg ActivateQBTAPIKeyParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, activateQBTAPIKey,
+func (q *Queries) ActivateRPCSecret(ctx context.Context, arg ActivateRPCSecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, activateRPCSecret,
 		arg.KeyHash,
 		arg.KeyHint,
 		arg.KeySecret,
@@ -46,15 +46,15 @@ func (q *Queries) ActivateQBTAPIKey(ctx context.Context, arg ActivateQBTAPIKeyPa
 	return result.RowsAffected()
 }
 
-const getQBTAPIKey = `-- name: GetQBTAPIKey :one
+const getRPCSecret = `-- name: GetRPCSecret :one
 SELECT id, key_hash, key_hint, created_at, updated_at, active, row_version, key_secret
 FROM qbt_api_key
 WHERE id = 1
   AND active = 1
 `
 
-func (q *Queries) GetQBTAPIKey(ctx context.Context) (QbtApiKey, error) {
-	row := q.db.QueryRowContext(ctx, getQBTAPIKey)
+func (q *Queries) GetRPCSecret(ctx context.Context) (QbtApiKey, error) {
+	row := q.db.QueryRowContext(ctx, getRPCSecret)
 	var i QbtApiKey
 	err := row.Scan(
 		&i.ID,
@@ -69,7 +69,7 @@ func (q *Queries) GetQBTAPIKey(ctx context.Context) (QbtApiKey, error) {
 	return i, err
 }
 
-const insertQBTAPIKey = `-- name: InsertQBTAPIKey :exec
+const insertRPCSecret = `-- name: InsertRPCSecret :exec
 INSERT INTO qbt_api_key (
     id,
     key_hash,
@@ -91,7 +91,7 @@ INSERT INTO qbt_api_key (
 )
 `
 
-type InsertQBTAPIKeyParams struct {
+type InsertRPCSecretParams struct {
 	KeyHash   []byte    `json:"key_hash"`
 	KeyHint   string    `json:"key_hint"`
 	KeySecret string    `json:"key_secret"`
@@ -99,8 +99,8 @@ type InsertQBTAPIKeyParams struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func (q *Queries) InsertQBTAPIKey(ctx context.Context, arg InsertQBTAPIKeyParams) error {
-	_, err := q.db.ExecContext(ctx, insertQBTAPIKey,
+func (q *Queries) InsertRPCSecret(ctx context.Context, arg InsertRPCSecretParams) error {
+	_, err := q.db.ExecContext(ctx, insertRPCSecret,
 		arg.KeyHash,
 		arg.KeyHint,
 		arg.KeySecret,
@@ -110,7 +110,7 @@ func (q *Queries) InsertQBTAPIKey(ctx context.Context, arg InsertQBTAPIKeyParams
 	return err
 }
 
-const revokeQBTAPIKey = `-- name: RevokeQBTAPIKey :execrows
+const revokeRPCSecret = `-- name: RevokeRPCSecret :execrows
 UPDATE qbt_api_key
 SET
     active = 0,
@@ -121,8 +121,8 @@ WHERE id = 1
   AND row_version = ?1
 `
 
-func (q *Queries) RevokeQBTAPIKey(ctx context.Context, expectedRowVersion int64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, revokeQBTAPIKey, expectedRowVersion)
+func (q *Queries) RevokeRPCSecret(ctx context.Context, expectedRowVersion int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeRPCSecret, expectedRowVersion)
 	if err != nil {
 		return 0, err
 	}

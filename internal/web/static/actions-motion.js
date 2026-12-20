@@ -12,7 +12,7 @@
 // and pages keep working unchanged without JS.
 
 const SECONDARY_ACTION =
-  /^\/(settings\/(save|api-token\/(generate|revoke)|qbt-api-key\/(generate|revoke))|categories\/save|webhooks\/\d+\/(enable|disable|rotate-secret|delete|test)|webhook-deliveries\/\d+\/replay)$/;
+  /^\/(settings\/(save|api-token\/(generate|revoke)|rpc-secret\/(generate|revoke))|categories\/save|webhooks\/\d+\/(enable|disable|rotate-secret|delete|test)|webhook-deliveries\/\d+\/replay)$/;
 
 for (const form of document.querySelectorAll("form[action]")) {
   const action = new URL(form.getAttribute("action") || "", window.location.href).pathname;

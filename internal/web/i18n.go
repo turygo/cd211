@@ -318,18 +318,18 @@ type Strings struct {
 	APITokenSecretLabel       string
 	APITokenSecretUnavailable string
 
-	// qBittorrent-compatible API key (managed inside the Settings page)
-	SettingsSectionQBTAPIKey   string
-	QBTAPIKeyLede              string
-	QBTAPIKeyConfigured        string
-	QBTAPIKeyNotConfigured     string
-	QBTAPIKeyGeneratedLabel    string
-	QBTAPIKeyGenerateButton    string
-	QBTAPIKeyRevokeButton      string
-	QBTAPIKeyRevokeConfirm     string
-	QBTAPIKeyRevoked           string
-	QBTAPIKeySecretLabel       string
-	QBTAPIKeySecretUnavailable string
+	// aria2 RPC secret (managed inside the Settings page)
+	SettingsSectionRPCSecret   string
+	RPCSecretLede              string
+	RPCSecretConfigured        string
+	RPCSecretNotConfigured     string
+	RPCSecretGeneratedLabel    string
+	RPCSecretGenerateButton    string
+	RPCSecretRevokeButton      string
+	RPCSecretRevokeConfirm     string
+	RPCSecretRevoked           string
+	RPCSecretSecretLabel       string
+	RPCSecretSecretUnavailable string
 
 	CredentialShowButton string
 	CredentialHideButton string
@@ -533,7 +533,7 @@ var stringsEN = Strings{
 	TaskWorkspace:      "Task workspace",
 	LegacyWorkspace:    "Legacy shared layout (workspace not recorded)",
 	CategoryLabel:      "Category",
-	FrozenNote:         "The logical save path is the qBittorrent/Sonarr root. New rows use an isolated per-hash workspace below it; these paths were frozen when the download was accepted.",
+	FrozenNote:         "The logical save path is the aria2 root. New rows use an isolated per-hash workspace below it; these paths were frozen when the download was accepted.",
 	ProgressLabel:      "Progress",
 	ProgressSummary:    "%s overall · offline %s · copy %s",
 	ProjectedState:     "Projected state",
@@ -589,7 +589,7 @@ var stringsEN = Strings{
 	RegisterButton:          "Add category",
 	CategoryRootLede:        "Every category path is built from the configured root plus the subfolder below.",
 	CategoryOnboardingTitle: "Last step: configure a Sonarr or Radarr category",
-	CategoryOnboardingBody:  "Use the same category name in CD211 and the qBittorrent download client entry. Common examples are movies for Radarr and tv for Sonarr.",
+	CategoryOnboardingBody:  "Use the category in the aria2 RPC path, for example /aria2/movies/rpc for Radarr or /aria2/tv/rpc for Sonarr.",
 	FullPathLabel:           "Full path",
 	CategoryPathDetached:    "This category is outside the configured roots. Choose both subfolders before enabling it.",
 	CategorySubpathInvalid:  "Enter clean relative subfolders without a leading slash, backslash, or parent-directory segment.",
@@ -621,6 +621,7 @@ var stringsEN = Strings{
 		domain.ProblemCloudResponseInvalid:              {Summary: "CloudDrive2 returned an invalid response. Retry to try the operation again."},
 		domain.ProblemOfflineSubmissionRejected:         {Summary: "115 rejected the offline download submission. Check the source, then Retry."},
 		domain.ProblemOfflineDownloadFailed:             {Summary: "The 115 offline download failed. Retry to submit it again."},
+		domain.ProblemUnsafeExecutable:                  {Summary: "The download contains an executable file and was blocked.", Action: "Choose a different source."},
 		domain.ProblemOfflineTimeout:                    {Summary: "The 115 offline download did not finish before the deadline. Check the source, then Retry."},
 		domain.ProblemCopyTaskFailed:                    {Summary: "The CloudDrive2 copy task failed. Retry to submit the copy again."},
 		domain.ProblemCopyTimeout:                       {Summary: "The copy did not finish before the deadline. Refresh the 115 mount and verify the cloud category and NAS staging paths, then Retry."},
@@ -640,12 +641,12 @@ var stringsEN = Strings{
 
 	NavPassword:          "Change password",
 	TitlePassword:        "Change password",
-	PasswordLede:         "The username stays admin. Sonarr and Radarr sign in with the same password, so update their qBittorrent download client entry after changing it.",
+	PasswordLede:         "The username stays admin. Changing your Web UI password leaves the aria2 RPC secret unchanged.",
 	CurrentPassword:      "Current password",
 	NewPassword:          "New password",
 	ConfirmPassword:      "Confirm new password",
 	ChangeButton:         "Change password",
-	PasswordChanged:      "Password changed. Update the qBittorrent password configured in Sonarr and Radarr as well.",
+	PasswordChanged:      "Password changed.",
 	PasswordTooShort:     "The new password must be at least 8 characters long.",
 	PasswordMismatch:     "The two new password entries do not match.",
 	PasswordWrongCurrent: "The current password is incorrect.",
@@ -743,17 +744,17 @@ var stringsEN = Strings{
 	APITokenSecretLabel:       "Bearer token",
 	APITokenSecretUnavailable: "This legacy token still works, but its full value cannot be recovered. Revoke it and generate a new token once to enable future viewing.",
 
-	SettingsSectionQBTAPIKey:   "qBittorrent API key",
-	QBTAPIKeyLede:              "This independent key is only for the qBittorrent-compatible /api/v2 API. Saved keys can be shown or copied here whenever needed.",
-	QBTAPIKeyConfigured:        "A qBittorrent API key is configured. Send it as the Authorization: Bearer header.",
-	QBTAPIKeyNotConfigured:     "No qBittorrent API key is configured. Generate one for qBittorrent-compatible API access.",
-	QBTAPIKeyGeneratedLabel:    "Key generated",
-	QBTAPIKeyGenerateButton:    "Generate key",
-	QBTAPIKeyRevokeButton:      "Revoke key",
-	QBTAPIKeyRevokeConfirm:     "Revoke the qBittorrent API key? qBittorrent-compatible API access stops immediately until a new key is generated.",
-	QBTAPIKeyRevoked:           "qBittorrent API key revoked.",
-	QBTAPIKeySecretLabel:       "qBittorrent API key",
-	QBTAPIKeySecretUnavailable: "This legacy key still works, but its full value cannot be recovered. Revoke it and generate a new key once to enable future viewing.",
+	SettingsSectionRPCSecret:   "aria2 RPC secret",
+	RPCSecretLede:              "Use /aria2/{category}/rpc for XML-RPC or /aria2/{category}/jsonrpc for JSON-RPC. The secret grants access to all enabled categories.",
+	RPCSecretConfigured:        "Enter this value as the secret token in Sonarr or Radarr, or as the password in AutoBangumi.",
+	RPCSecretNotConfigured:     "Generate a secret to enable aria2 RPC access.",
+	RPCSecretGeneratedLabel:    "Key generated",
+	RPCSecretGenerateButton:    "Generate key",
+	RPCSecretRevokeButton:      "Revoke key",
+	RPCSecretRevokeConfirm:     "Revoke the aria2 RPC secret? All connected clients will lose access immediately.",
+	RPCSecretRevoked:           "aria2 RPC secret revoked.",
+	RPCSecretSecretLabel:       "aria2 RPC secret",
+	RPCSecretSecretUnavailable: "This legacy key still works, but its full value cannot be recovered. Revoke it and generate a new key once to enable future viewing.",
 
 	CredentialShowButton: "Show",
 	CredentialHideButton: "Hide",
@@ -954,10 +955,10 @@ var stringsZH = Strings{
 	TaskWorkspace:      "任务工作区",
 	LegacyWorkspace:    "旧版共享布局（未记录工作区）",
 	CategoryLabel:      "分类",
-	FrozenNote:         "逻辑保存路径是 qBittorrent/Sonarr 使用的根目录。新任务会在其下使用按哈希隔离的工作区；这些路径在任务提交时固定，之后修改根目录或分类也不会移动已有数据。",
+	FrozenNote:         "逻辑保存路径是 aria2 使用的根目录。新任务会在其下使用按哈希隔离的工作区；这些路径在任务提交时固定，之后修改根目录或分类也不会移动已有数据。",
 	ProgressLabel:      "进度",
 	ProgressSummary:    "总进度 %s · 离线 %s · 复制 %s",
-	ProjectedState:     "qBittorrent 状态",
+	ProjectedState:     "aria2 状态",
 	Created:            "创建时间",
 	Updated:            "更新时间",
 	PhaseStarted:       "阶段开始时间",
@@ -1010,7 +1011,7 @@ var stringsZH = Strings{
 	RegisterButton:          "添加分类",
 	CategoryRootLede:        "每条分类路径都由已配置的根目录与下方填写的子目录拼接而成。",
 	CategoryOnboardingTitle: "最后一步：配置 Sonarr 或 Radarr 分类",
-	CategoryOnboardingBody:  "CD211 与 qBittorrent 下载客户端配置必须使用相同分类名。Radarr 通常使用 movies，Sonarr 通常使用 tv。",
+	CategoryOnboardingBody:  "在 aria2 RPC 路径中填写分类名，例如 Radarr 用 /aria2/movies/rpc，Sonarr 用 /aria2/tv/rpc。",
 	FullPathLabel:           "完整路径",
 	CategoryPathDetached:    "此分类已脱离当前根目录，请重新填写两个子目录后再启用。",
 	CategorySubpathInvalid:  "请输入有效的相对子目录路径；路径不能以斜杠开头，也不能包含反斜杠或上级目录。",
@@ -1042,6 +1043,7 @@ var stringsZH = Strings{
 		domain.ProblemCloudResponseInvalid:              {Summary: "CloudDrive2 返回的响应无效。请重试。"},
 		domain.ProblemOfflineSubmissionRejected:         {Summary: "115 拒绝了离线下载任务。请检查下载来源，然后重试。"},
 		domain.ProblemOfflineDownloadFailed:             {Summary: "115 离线下载失败。请重试，CD211 将重新提交任务。"},
+		domain.ProblemUnsafeExecutable:                  {Summary: "下载内容含可执行文件，已拦截。", Action: "请选择其他来源。"},
 		domain.ProblemOfflineTimeout:                    {Summary: "115 离线下载已超时。请检查下载来源，然后重试。"},
 		domain.ProblemCopyTaskFailed:                    {Summary: "CloudDrive2 复制任务失败。请重试，CD211 将重新提交复制任务。"},
 		domain.ProblemCopyTimeout:                       {Summary: "CloudDrive2 复制任务已超时。请刷新 115 挂载，并确认 115 分类目录和共享暂存目录配置正确，然后重试。"},
@@ -1061,12 +1063,12 @@ var stringsZH = Strings{
 
 	NavPassword:          "修改密码",
 	TitlePassword:        "修改密码",
-	PasswordLede:         "用户名固定为 admin。Sonarr 和 Radarr 连接 CD211 时也使用此密码；修改密码后，请同步更新两者的 qBittorrent 下载客户端配置。",
+	PasswordLede:         "用户名固定为 admin。修改管理密码不影响 aria2 RPC 密钥。",
 	CurrentPassword:      "当前密码",
 	NewPassword:          "新密码",
 	ConfirmPassword:      "确认新密码",
 	ChangeButton:         "修改密码",
-	PasswordChanged:      "密码已修改。请同步更新 Sonarr 和 Radarr 中配置的 qBittorrent 密码。",
+	PasswordChanged:      "密码已修改。",
 	PasswordTooShort:     "新密码长度至少为 8 个字符。",
 	PasswordMismatch:     "两次输入的新密码不一致。",
 	PasswordWrongCurrent: "当前密码不正确。",
@@ -1164,17 +1166,17 @@ var stringsZH = Strings{
 	APITokenSecretLabel:       "Bearer 令牌",
 	APITokenSecretUnavailable: "旧令牌仍然有效，但原文已无法恢复。请先撤销，再生成新令牌；此后即可随时查看。",
 
-	SettingsSectionQBTAPIKey:   "qBittorrent API 密钥",
-	QBTAPIKeyLede:              "此密钥独立于自动化 API 令牌，仅用于兼容 qBittorrent 的 /api/v2 接口。已保存的密钥可随时在此查看或复制。",
-	QBTAPIKeyConfigured:        "已配置 qBittorrent API 密钥。请通过 Authorization 请求头以 Bearer 方式发送此密钥。",
-	QBTAPIKeyNotConfigured:     "尚未配置 qBittorrent API 密钥。请先生成密钥，才能访问兼容 qBittorrent 的 API。",
-	QBTAPIKeyGeneratedLabel:    "密钥生成时间",
-	QBTAPIKeyGenerateButton:    "生成密钥",
-	QBTAPIKeyRevokeButton:      "撤销密钥",
-	QBTAPIKeyRevokeConfirm:     "确定撤销 qBittorrent API 密钥吗？撤销后将无法访问兼容 qBittorrent 的 API，直到生成新密钥。",
-	QBTAPIKeyRevoked:           "qBittorrent API 密钥已撤销。",
-	QBTAPIKeySecretLabel:       "qBittorrent API 密钥",
-	QBTAPIKeySecretUnavailable: "旧密钥仍然有效，但原文已无法恢复。请先撤销，再生成新密钥；此后即可随时查看。",
+	SettingsSectionRPCSecret:   "aria2 RPC 密钥",
+	RPCSecretLede:              "XML-RPC 路径为 /aria2/{分类名}/rpc，JSON-RPC 路径为 /aria2/{分类名}/jsonrpc。密钥可访问所有已启用的分类。",
+	RPCSecretConfigured:        "将密钥填入 Sonarr 或 Radarr 的 Secret Token 字段，或 AutoBangumi 的下载器密码字段。",
+	RPCSecretNotConfigured:     "生成密钥后即可使用 aria2 RPC。",
+	RPCSecretGeneratedLabel:    "密钥生成时间",
+	RPCSecretGenerateButton:    "生成密钥",
+	RPCSecretRevokeButton:      "撤销密钥",
+	RPCSecretRevokeConfirm:     "确定撤销 aria2 RPC 密钥吗？撤销后，所有已连接的下载客户端将立即失去访问权限。",
+	RPCSecretRevoked:           "aria2 RPC 密钥已撤销。",
+	RPCSecretSecretLabel:       "aria2 RPC 密钥",
+	RPCSecretSecretUnavailable: "旧密钥仍然有效，但原文已无法恢复。请先撤销，再生成新密钥；此后即可随时查看。",
 
 	CredentialShowButton:   "显示",
 	CredentialHideButton:   "隐藏",

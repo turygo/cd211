@@ -69,6 +69,8 @@ const (
 	ProblemLocalPermissionDenied ProblemCode = "local_permission_denied"
 	// ProblemLocalPathUnsafe 表示路径包含符号链接、特殊文件或不安全的替换。
 	ProblemLocalPathUnsafe ProblemCode = "local_path_unsafe"
+	// ProblemUnsafeExecutable 表示下载包含已确认的可执行文件。
+	ProblemUnsafeExecutable ProblemCode = "unsafe_executable"
 	// ProblemLocalContentLayoutInvalid 表示复制内容与种子清单不一致。
 	ProblemLocalContentLayoutInvalid ProblemCode = "local_content_layout_invalid"
 	// ProblemLocalVerificationFailed reports unsafe or missing local content
@@ -116,6 +118,7 @@ func (code ProblemCode) Valid() bool {
 		ProblemLocalFilesystemUnavailableTimeout,
 		ProblemLocalPermissionDenied,
 		ProblemLocalPathUnsafe,
+		ProblemUnsafeExecutable,
 		ProblemLocalContentLayoutInvalid,
 		ProblemLocalVerificationFailed,
 		ProblemLocalVerificationTimeout,
@@ -178,6 +181,8 @@ func ProblemText(code ProblemCode) string {
 		return "CD211 does not have permission to access the shared local path. Check the shared user and group permissions, then Retry."
 	case ProblemLocalPathUnsafe:
 		return "The shared local path contains a symbolic link, special file, or unsafe path change. Remove the unsafe entry, then Retry."
+	case ProblemUnsafeExecutable:
+		return "The download contains an executable file and was blocked. Choose a different source."
 	case ProblemLocalContentLayoutInvalid:
 		return "The copied local content does not match the expected file type, size, or file list. Remove the incomplete content, then Retry."
 	case ProblemLocalVerificationFailed:

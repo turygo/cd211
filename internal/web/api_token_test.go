@@ -108,19 +108,19 @@ func TestAPITokenActionsRequireAuthAndCSRF(t *testing.T) {
 func TestSettingsCredentialsRequireAuthentication(t *testing.T) {
 	fixture := newWebFixture(t)
 	tokenSecret := generateAPITokenThroughUI(t, fixture)
-	qbtSecret := generateQBTAPIKeyThroughUI(t, fixture)
+	rpcSecret := generateRPCSecretThroughUI(t, fixture)
 	page := fixture.request(http.MethodGet, "/settings", nil, false)
 	requireStatus(t, page, http.StatusSeeOther)
 	if location := page.Header().Get("Location"); location != "/login" {
 		t.Errorf("anonymous settings Location = %q, want /login", location)
 	}
-	requireAbsent(t, page.Body.String(), tokenSecret, qbtSecret, "data-copy-value", "data-credential-toggle")
+	requireAbsent(t, page.Body.String(), tokenSecret, rpcSecret, "data-copy-value", "data-credential-toggle")
 }
 
 func TestSettingsLegacyCredentialsExplainRecovery(t *testing.T) {
 	fixture := newWebFixture(t)
 	tokenSecret := generateAPITokenThroughUI(t, fixture)
-	qbtSecret := generateQBTAPIKeyThroughUI(t, fixture)
+	rpcSecret := generateRPCSecretThroughUI(t, fixture)
 	database, err := sql.Open("sqlite", fixture.dbPath)
 	if err != nil {
 		t.Fatalf("open legacy fixture: %v", err)
@@ -131,8 +131,8 @@ func TestSettingsLegacyCredentialsExplainRecovery(t *testing.T) {
 	}
 	page := fixture.request(http.MethodGet, "/settings", nil, true)
 	requireStatus(t, page, http.StatusOK)
-	requireContains(t, page.Body.String(), tr(LangEN).APITokenSecretUnavailable, tr(LangEN).QBTAPIKeySecretUnavailable, `action="/settings/api-token/revoke"`, `action="/settings/qbt-api-key/revoke"`)
-	requireAbsent(t, page.Body.String(), tokenSecret, qbtSecret, "data-copy-value", "data-credential-toggle", `action="/settings/api-token/generate"`, `action="/settings/qbt-api-key/generate"`)
+	requireContains(t, page.Body.String(), tr(LangEN).APITokenSecretUnavailable, tr(LangEN).RPCSecretSecretUnavailable, `action="/settings/api-token/revoke"`, `action="/settings/rpc-secret/revoke"`)
+	requireAbsent(t, page.Body.String(), tokenSecret, rpcSecret, "data-copy-value", "data-credential-toggle", `action="/settings/api-token/generate"`, `action="/settings/rpc-secret/generate"`)
 }
 
 func TestAPITokenRotateRouteRemoved(t *testing.T) {

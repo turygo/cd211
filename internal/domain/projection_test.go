@@ -10,32 +10,30 @@ func TestProjectEveryState(t *testing.T) {
 	completedAt := projectionTime()
 	tests := []struct {
 		state       State
-		qbitState   string
+		status      string
 		progress    float64
-		eta         int64
-		contentPath string
 		projectable bool
 	}{
-		{StateAccepted, "queuedDL", 0, unknownETA, "", true},
-		{StateStopped, "stoppedDL", 0, unknownETA, "", true},
-		{StateSubmittingOffline, "metaDL", 0, unknownETA, "", true},
-		{StateWaitingOffline, "downloading", 0.90 * 0.40, unknownETA, "", true},
-		{StateSubmittingCopy, "moving", 0.90, unknownETA, "", true},
-		{StateWaitingCopy, "moving", 0.90 + 0.09*0.60, unknownETA, "", true},
-		{StateVerifyingLocal, "moving", 0.99, unknownETA, "", true},
-		{StateCompleted, "stoppedUP", 1, 0, "/downloads/release", true},
-		{StateFailed, "error", 0.25, unknownETA, "", true},
-		{StateCancelRequested, "stoppedDL", 0.25, unknownETA, "", true},
-		{StateCancelled, "stoppedDL", 0.25, unknownETA, "", true},
-		{StateDeleteRequested, "", 0, 0, "", false},
-		{StateDeleted, "", 0, 0, "", false},
+		{StateAccepted, "waiting", 0, true},
+		{StateStopped, "paused", 0, true},
+		{StateSubmittingOffline, "active", 0, true},
+		{StateWaitingOffline, "active", 0.90 * 0.40, true},
+		{StateSubmittingCopy, "active", 0.90, true},
+		{StateWaitingCopy, "active", 0.90 + 0.09*0.60, true},
+		{StateVerifyingLocal, "active", 0.99, true},
+		{StateCompleted, "complete", 1, true},
+		{StateFailed, "paused", 0.25, true},
+		{StateCancelRequested, "paused", 0.25, true},
+		{StateCancelled, "paused", 0.25, true},
+		{StateDeleteRequested, "", 0, false},
+		{StateDeleted, "", 0, false},
 	}
 
 	for _, test := range tests {
 		t.Run(string(test.state), func(t *testing.T) {
 			download := validDownload(test.state)
 			if test.state == StateCompleted {
-				download.ContentPath = test.contentPath
+				download.ContentPath = "/downloads/release"
 				download.CompletedAt = &completedAt
 			}
 
@@ -49,29 +47,14 @@ func TestProjectEveryState(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Project() error = %v", err)
 			}
-			if projection.State != test.qbitState || projection.Progress != test.progress || projection.ETA != test.eta {
-				t.Errorf("projection state/progress/ETA = %q/%v/%d, want %q/%v/%d", projection.State, projection.Progress, projection.ETA, test.qbitState, test.progress, test.eta)
-			}
-			if projection.ContentPath != test.contentPath {
-				t.Errorf("ContentPath = %q, want %q", projection.ContentPath, test.contentPath)
-			}
-			if projection.Hash != download.Hash || projection.Name != download.Name || projection.Size != download.TotalSize || projection.Category != download.Category {
-				t.Error("projection did not preserve torrent identity fields")
-			}
-			if projection.SavePath != "/downloads/" {
-				t.Errorf("SavePath = %q, want one trailing separator", projection.SavePath)
-			}
-			if projection.Ratio != 0 || projection.RatioLimit != -1 || projection.SeedingTime != 0 || projection.SeedingTimeLimit != -1 || projection.InactiveSeedingTimeLimit != -1 {
-				t.Error("projection has incorrect unsupported ratio or seeding values")
-			}
-			if projection.LastActivity != download.UpdatedAt.Unix() {
-				t.Errorf("LastActivity = %d, want %d", projection.LastActivity, download.UpdatedAt.Unix())
+			if projection.State != test.status || projection.Progress != test.progress {
+				t.Errorf("projection = %+v, want %s / %v", projection, test.status, test.progress)
 			}
 		})
 	}
 }
 
-func TestProjectFailedCleanupAsError(t *testing.T) {
+func TestProjectFailedCleanupAsPaused(t *testing.T) {
 	for _, state := range []State{StateCancelRequested, StateDeleteRequested} {
 		t.Run(string(state), func(t *testing.T) {
 			download := validDownload(state)
@@ -80,7 +63,7 @@ func TestProjectFailedCleanupAsError(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if projection.State != "error" || projection.Progress != 0.25 {
+			if projection.State != "paused" || projection.Progress != 0.25 {
 				t.Fatalf("failed cleanup projection = %+v", projection)
 			}
 		})

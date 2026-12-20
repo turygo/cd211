@@ -19,6 +19,13 @@ type ApiToken struct {
 	TokenSecret string    `json:"token_secret"`
 }
 
+type Aria2Task struct {
+	Hash   string `json:"hash"`
+	Gid    string `json:"gid"`
+	Legacy int64  `json:"legacy"`
+	Dir    string `json:"dir"`
+}
+
 type Category struct {
 	Name      string    `json:"name"`
 	CloudPath string    `json:"cloud_path"`

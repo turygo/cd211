@@ -232,6 +232,10 @@ func (s *Scheduler) decide(ctx context.Context, d *domain.Download) (string, err
 		if d.CopySourcePath == "" {
 			source, err := s.resolveCopySource(ctx, *d)
 			if err != nil {
+				if errors.Is(err, fsafe.ErrUnsafeExecutable) {
+					s.fail(d, domain.ProblemUnsafeExecutable)
+					return "resolve_copy_source", nil
+				}
 				if errors.Is(err, errCloudContentLayout) {
 					s.fail(d, domain.ProblemCloudContentLayoutInvalid)
 					return "resolve_copy_source", nil
@@ -265,8 +269,22 @@ func (s *Scheduler) decide(ctx context.Context, d *domain.Download) (string, err
 		return "transition", nil
 	case domain.StateSubmittingOffline:
 		if s.timedOut(d, now, s.config.OfflineTimeout) {
-			s.fail(d, s.deadlineProblem(d, domain.ProblemOfflineTimeout))
-			return "ensure_offline", nil
+			return "inspect_offline", s.inspectOffline(ctx, d, now, true)
+		}
+		if err := s.checkOfflineManifest(ctx, *d); err != nil {
+			switch {
+			case errors.Is(err, fsafe.ErrUnsafeExecutable):
+				s.fail(d, domain.ProblemUnsafeExecutable)
+			case errors.Is(err, errCloudContentLayout):
+				s.fail(d, domain.ProblemCloudContentLayoutInvalid)
+			default:
+				return "verify_manifest", err
+			}
+			return "verify_manifest", nil
+		}
+		now = s.clock.Now()
+		if s.timedOut(d, now, s.config.OfflineTimeout) {
+			return "inspect_offline", s.inspectOffline(ctx, d, now, true)
 		}
 		if d.LastUpstreamStatus == domain.UpstreamOfflineError {
 			if err := s.cloud.CancelOffline(ctx, d.CloudFolder, d.Hash); err != nil {
@@ -278,62 +296,16 @@ func (s *Scheduler) decide(ctx context.Context, d *domain.Download) (string, err
 			return "retry_cancel_offline", nil
 		}
 		if d.OfflineStartedAt == nil {
-			started := s.clock.Now()
-			d.OfflineStartedAt = &started
+			d.OfflineStartedAt = new(now)
 		}
 		task, err := s.cloud.EnsureOffline(ctx, clouddrive.OfflineSpec{SubmissionURI: d.SubmissionURI, CloudFolder: d.CloudFolder, Hash: d.Hash})
 		if err != nil {
 			return "ensure_offline", s.cloudFailure(d, err, "ensure_offline")
 		}
-		if err := validateOfflineTask(d, task); err != nil {
-			s.fail(d, domain.ProblemCloudResponseInvalid)
-			return "ensure_offline", nil
-		}
-		s.recordOffline(d, task)
-		switch task.State {
-		case clouddrive.OfflineInit, clouddrive.OfflineDownloading:
-			s.advance(d, domain.StateWaitingOffline, now, now.Add(s.config.PollInterval))
-		case clouddrive.OfflineFinished:
-			d.OfflineProgress, d.QbitProgress = 1, 0.9
-			s.advance(d, domain.StateSubmittingCopy, now, now)
-		case clouddrive.OfflineError:
-			s.fail(d, domain.ProblemOfflineDownloadFailed)
-		}
+		s.applyOfflineObservation(d, task, now, false)
 		return "ensure_offline", nil
 	case domain.StateWaitingOffline:
-		if s.timedOut(d, now, s.config.OfflineTimeout) {
-			s.fail(d, s.deadlineProblem(d, domain.ProblemOfflineTimeout))
-			return "inspect_offline", nil
-		}
-		task, found, err := s.cloud.InspectOffline(ctx, d.CloudFolder, d.Hash)
-		if err != nil {
-			return "inspect_offline", s.cloudFailure(d, err, "inspect_offline")
-		}
-		if !found {
-			s.poll(d, now)
-			return "inspect_offline", nil
-		}
-		if err := validateOfflineTask(d, task); err != nil {
-			s.fail(d, domain.ProblemCloudResponseInvalid)
-			return "inspect_offline", nil
-		}
-		s.recordOffline(d, task)
-		switch task.State {
-		case clouddrive.OfflineInit, clouddrive.OfflineDownloading:
-			s.poll(d, now)
-		case clouddrive.OfflineFinished:
-			if task.Name == "" || task.SourcePath == "" {
-				s.fail(d, domain.ProblemCloudResponseInvalid)
-				return "inspect_offline", nil
-			}
-			d.OfflineProgress, d.QbitProgress = 1, 0.9
-			s.advance(d, domain.StateSubmittingCopy, now, now)
-		case clouddrive.OfflineError:
-			s.fail(d, domain.ProblemOfflineDownloadFailed)
-		default:
-			s.fail(d, domain.ProblemCloudResponseInvalid)
-		}
-		return "inspect_offline", nil
+		return "inspect_offline", s.inspectOffline(ctx, d, now, s.timedOut(d, now, s.config.OfflineTimeout))
 	case domain.StateSubmittingCopy:
 		if s.timedOut(d, now, s.config.CopyTimeout) {
 			s.fail(d, s.deadlineProblem(d, domain.ProblemCopyTimeout))
@@ -679,9 +651,17 @@ func (s *Scheduler) resolveCopySource(ctx context.Context, d domain.Download) (s
 	if !safeCloudPath(d.CloudResultPath) || result != d.CloudResultPath {
 		return "", errCloudContentLayout
 	}
-	// Magnets have no manifest and intentionally treat the offline result as
-	// an opaque copy source; local verification observes the copied shape.
 	if d.SourceKind == domain.SourceMagnet || d.IsMultiFile == nil {
+		// 只在文件名可疑时向云端确认对象类型，目录名本身不触发拦截。
+		if fsafe.ExecutableFilename(result) {
+			content, err := s.cloud.InspectContent(ctx, result)
+			if err != nil {
+				return "", err
+			}
+			if content.Kind == clouddrive.ContentFile {
+				return "", fsafe.ErrUnsafeExecutable
+			}
+		}
 		return result, nil
 	}
 	manifest, err := s.repo.ListDownloadFiles(ctx, d.Hash)
@@ -709,6 +689,9 @@ func (s *Scheduler) resolveCopySource(ctx context.Context, d domain.Download) (s
 			if childContent.Kind != clouddrive.ContentFile || childContent.Size != manifest[0].Size {
 				return "", errCloudContentLayout
 			}
+			if fsafe.ExecutableFilename(child) {
+				return "", fsafe.ErrUnsafeExecutable
+			}
 			return child, nil
 		}
 	}
@@ -721,6 +704,9 @@ func (s *Scheduler) resolveCopySource(ctx context.Context, d domain.Download) (s
 	case content.Kind == clouddrive.ContentFile:
 		if content.Size != manifest[0].Size {
 			return "", errCloudContentLayout
+		}
+		if fsafe.ExecutableFilename(result) {
+			return "", fsafe.ErrUnsafeExecutable
 		}
 		return result, nil
 	default:
@@ -742,12 +728,7 @@ func validateManifest(d domain.Download, files []domain.DownloadFile) error {
 	var total int64
 	seen := make(map[string]struct{}, len(files))
 	for index, file := range files {
-		if file.DownloadHash != d.Hash || file.Index != int64(index) || file.Size < 0 || file.RelativePath == "" ||
-			filepath.IsAbs(file.RelativePath) || filepath.Clean(file.RelativePath) != file.RelativePath ||
-			file.RelativePath == "." || file.RelativePath == ".." ||
-			strings.HasPrefix(file.RelativePath, ".."+string(filepath.Separator)) ||
-			strings.ContainsAny(file.RelativePath, "\\\x00") || !utf8.ValidString(file.RelativePath) ||
-			strings.ContainsFunc(file.RelativePath, unicode.IsControl) {
+		if file.DownloadHash != d.Hash || file.Index != int64(index) || file.Size < 0 || !validDownloadFilePath(file.RelativePath) {
 			return errCloudContentLayout
 		}
 		if _, exists := seen[file.RelativePath]; exists {
@@ -761,6 +742,67 @@ func validateManifest(d domain.Download, files []domain.DownloadFile) error {
 	}
 	if total != d.TotalSize {
 		return errCloudContentLayout
+	}
+	return nil
+}
+
+func validDownloadFilePath(relative string) bool {
+	return relative != "" && !filepath.IsAbs(relative) && filepath.Clean(relative) == relative &&
+		relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) &&
+		!strings.ContainsAny(relative, "\\\x00") && utf8.ValidString(relative) && !strings.ContainsFunc(relative, unicode.IsControl)
+}
+
+func (s *Scheduler) fileOverrides(ctx context.Context, hash string) (map[int64]domain.FileOverride, error) {
+	repo, ok := s.repo.(interface {
+		ListDownloadFileOverrides(context.Context, string) ([]domain.FileOverride, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	overrides, err := repo.ListDownloadFileOverrides(ctx, hash)
+	if err != nil {
+		return nil, &manifestRepositoryError{err: err}
+	}
+	if len(overrides) == 0 {
+		return nil, nil
+	}
+	byIndex := make(map[int64]domain.FileOverride, len(overrides))
+	for _, override := range overrides {
+		byIndex[override.FileIndex] = override
+	}
+	return byIndex, nil
+}
+
+func (s *Scheduler) checkOfflineManifest(ctx context.Context, d domain.Download) error {
+	if d.SourceKind != domain.SourceTorrent || d.IsMultiFile == nil {
+		return nil
+	}
+	files, err := s.repo.ListDownloadFiles(ctx, d.Hash)
+	if err != nil {
+		return &manifestRepositoryError{err: fmt.Errorf("list download manifest: %w", err)}
+	}
+	if err := validateManifest(d, files); err != nil {
+		return err
+	}
+	overrides, err := s.fileOverrides(ctx, d.Hash)
+	if err != nil {
+		return err
+	}
+	unsafe := false
+	for _, file := range files {
+		if override, ok := overrides[file.Index]; ok {
+			if !validDownloadFilePath(override.RelativePath) {
+				return errCloudContentLayout
+			}
+			if override.Priority == 0 {
+				continue
+			}
+			unsafe = unsafe || fsafe.ExecutableFilename(override.RelativePath)
+		}
+		unsafe = unsafe || fsafe.ExecutableFilename(file.RelativePath)
+	}
+	if unsafe {
+		return fsafe.ErrUnsafeExecutable
 	}
 	return nil
 }
@@ -800,24 +842,19 @@ func (s *Scheduler) verifyAndRecord(ctx context.Context, d *domain.Download) err
 	if err != nil {
 		return &manifestRepositoryError{err: fmt.Errorf("list download manifest: %w", err)}
 	}
-	effectiveFiles := make([]domain.DownloadFile, 0, len(files))
-	plans := make([]fsafe.FilePlan, 0, len(files))
-	hasOverride := false
-	if overridesRepo, ok := s.repo.(interface {
-		ListDownloadFileOverrides(context.Context, string) ([]domain.FileOverride, error)
-	}); ok {
-		overrides, overrideErr := overridesRepo.ListDownloadFileOverrides(ctx, d.Hash)
-		if overrideErr != nil {
-			return &manifestRepositoryError{err: overrideErr}
-		}
+	overrides, err := s.fileOverrides(ctx, d.Hash)
+	if err != nil {
+		return err
+	}
+	effectiveFiles := files
+	var plans []fsafe.FilePlan
+	if len(overrides) != 0 {
+		effectiveFiles = make([]domain.DownloadFile, 0, len(files))
+		plans = make([]fsafe.FilePlan, 0, len(files))
 		for _, file := range files {
 			plan := fsafe.FilePlan{Index: file.Index, OriginalPath: file.RelativePath, EffectivePath: file.RelativePath, Priority: 1, Size: file.Size}
-			for _, override := range overrides {
-				if override.FileIndex == file.Index {
-					hasOverride = true
-					plan.EffectivePath, plan.Priority = override.RelativePath, override.Priority
-					break
-				}
+			if override, ok := overrides[file.Index]; ok {
+				plan.EffectivePath, plan.Priority = override.RelativePath, override.Priority
 			}
 			plans = append(plans, plan)
 			if plan.Priority != 0 {
@@ -826,15 +863,13 @@ func (s *Scheduler) verifyAndRecord(ctx context.Context, d *domain.Download) err
 				effectiveFiles = append(effectiveFiles, file)
 			}
 		}
-	} else {
-		effectiveFiles = append(effectiveFiles, files...)
 	}
 	if len(effectiveFiles) == 0 {
 		return errCloudContentLayout
 	}
 	if planner, ok := s.files.(interface {
 		ApplyFilePlan(string, string, []fsafe.FilePlan) error
-	}); ok && hasOverride {
+	}); ok && len(plans) != 0 {
 		planRoot := root
 		if !copiesTorrentAsFile(*d) {
 			planRoot = filepath.Join(root, d.DestinationName)
@@ -855,7 +890,7 @@ func (s *Scheduler) verifyAndRecord(ctx context.Context, d *domain.Download) err
 	if err := validateManifest(effectiveDownload, effectiveFiles); err != nil {
 		return err
 	}
-	expected := fsafe.ExpectedContent{CandidateName: d.DestinationName, MultiFile: !copiesTorrentAsFile(*d), Files: make([]fsafe.ExpectedFile, 0, len(effectiveFiles))}
+	expected := fsafe.ExpectedContent{CandidateName: d.DestinationName, MultiFile: !copiesTorrentAsFile(*d), Files: make([]fsafe.ExpectedFile, 0, len(effectiveFiles)), CheckExecutables: true}
 	for _, file := range effectiveFiles {
 		expected.Files = append(expected.Files, fsafe.ExpectedFile{RelativePath: file.RelativePath, Size: file.Size})
 	}
@@ -931,6 +966,10 @@ func (s *Scheduler) retry(d *domain.Download, code domain.ProblemCode) {
 	d.NextRunAt = new(s.clock.Now().Add(backoff(d.AttemptCount)))
 }
 func (s *Scheduler) handleLocalFilesystemFailure(d *domain.Download, err error, operation, pathRole string) {
+	if errors.Is(err, fsafe.ErrUnsafeExecutable) {
+		s.fail(d, domain.ProblemUnsafeExecutable)
+		return
+	}
 	diagnostic := fsafe.Diagnose(err)
 	if diagnostic.Kind == fsafe.FailureMissing && pathRole == "workspace" {
 		diagnostic.Kind = fsafe.FailureTransient
@@ -1063,6 +1102,61 @@ func backoff(attempt int64) time.Duration {
 		return 5 * time.Minute
 	}
 }
+
+func (s *Scheduler) inspectOffline(ctx context.Context, d *domain.Download, now time.Time, expired bool) error {
+	task, found, err := s.cloud.InspectOffline(ctx, d.CloudFolder, d.Hash)
+	if err != nil {
+		if !expired {
+			return s.cloudFailure(d, err, "inspect_offline")
+		}
+		code := s.cloudProblem(err, "inspect_offline")
+		switch code {
+		case domain.ProblemCloudUnreachable:
+			code = domain.ProblemCloudUnreachableTimeout
+		case domain.ProblemCloudAuthenticationRequired:
+			code = domain.ProblemCloudAuthenticationTimeout
+		case domain.ProblemCloudFolderUnavailable:
+			code = domain.ProblemCloudResponseInvalid
+		}
+		s.fail(d, code)
+		return nil
+	}
+	if !found {
+		if expired {
+			s.fail(d, domain.ProblemCloudResponseInvalid)
+		} else {
+			s.poll(d, now)
+		}
+		return nil
+	}
+	s.applyOfflineObservation(d, task, now, expired)
+	return nil
+}
+
+func (s *Scheduler) applyOfflineObservation(d *domain.Download, task clouddrive.OfflineTask, now time.Time, expired bool) {
+	if err := validateOfflineTask(d, task); err != nil {
+		s.fail(d, domain.ProblemCloudResponseInvalid)
+		return
+	}
+	s.recordOffline(d, task)
+	switch task.State {
+	case clouddrive.OfflineInit, clouddrive.OfflineDownloading:
+		switch {
+		case expired:
+			s.fail(d, domain.ProblemOfflineTimeout)
+		case d.State == domain.StateSubmittingOffline:
+			s.advance(d, domain.StateWaitingOffline, now, now.Add(s.config.PollInterval))
+		default:
+			s.poll(d, now)
+		}
+	case clouddrive.OfflineFinished:
+		d.OfflineProgress, d.QbitProgress = 1, 0.9
+		s.advance(d, domain.StateSubmittingCopy, now, now)
+	case clouddrive.OfflineError:
+		s.fail(d, domain.ProblemOfflineDownloadFailed)
+	}
+}
+
 func validateOfflineTask(d *domain.Download, task clouddrive.OfflineTask) error {
 	switch task.State {
 	case clouddrive.OfflineInit, clouddrive.OfflineDownloading, clouddrive.OfflineFinished, clouddrive.OfflineError:

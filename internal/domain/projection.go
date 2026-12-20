@@ -10,27 +10,30 @@ import (
 	"unicode/utf8"
 )
 
-const unknownETA int64 = 8_640_000
-
-// Projection is the qBittorrent-compatible view of a download.
+// Projection 汇总工作流进度和当前下载状态。历史任务的切换保护由 RPC 层处理。
 type Projection struct {
-	Hash                     string
-	Name                     string
-	Size                     int64
-	Completed                int64
-	Progress                 float64
-	ETA                      int64
-	State                    string
-	Category                 string
-	Tags                     string
-	SavePath                 string
-	ContentPath              string
-	Ratio                    float64
-	RatioLimit               float64
-	SeedingTime              int64
-	SeedingTimeLimit         int64
-	InactiveSeedingTimeLimit int64
-	LastActivity             int64
+	Progress float64
+	State    string
+}
+
+func (d Download) AriaStatus() string {
+	switch d.State {
+	case StateCompleted:
+		return "complete"
+	case StateAccepted:
+		return "waiting"
+	case StateSubmittingOffline, StateWaitingOffline, StateSubmittingCopy, StateWaitingCopy, StateVerifyingLocal:
+		if d.TotalSize == 0 {
+			return "waiting"
+		}
+		return "active"
+	case StateFailed:
+		switch ProblemCode(d.LastErrorCode) {
+		case ProblemOfflineDownloadFailed, ProblemOfflineTimeout, ProblemUnsafeExecutable:
+			return "error"
+		}
+	}
+	return "paused"
 }
 
 // ValidateDownload verifies the invariants required before persisting a download.
@@ -143,7 +146,7 @@ func ValidateDownload(download Download) error {
 	return nil
 }
 
-// Project maps a valid, visible download to its qBittorrent-compatible projection.
+// Project 保留原生 API、Webhook 和管理界面共用的进度计算。
 func Project(download Download) (Projection, error) {
 	if err := ValidateDownload(download); err != nil {
 		return Projection{}, err
@@ -153,82 +156,25 @@ func Project(download Download) (Projection, error) {
 		return Projection{}, fmt.Errorf("state %s is not projectable", download.State)
 	}
 
-	projection := Projection{
-		Hash:                     download.Hash,
-		Name:                     download.Name,
-		Size:                     download.TotalSize,
-		ETA:                      unknownETA,
-		Category:                 download.Category,
-		SavePath:                 trailingSeparator(download.SavePath),
-		Ratio:                    0,
-		RatioLimit:               -1,
-		SeedingTime:              0,
-		SeedingTimeLimit:         -1,
-		InactiveSeedingTimeLimit: -1,
-		LastActivity:             download.UpdatedAt.Unix(),
-	}
-
+	projection := Projection{State: download.AriaStatus()}
 	switch download.State {
-	case StateAccepted:
-		projection.State = "queuedDL"
-	case StateStopped:
-		projection.State = "stoppedDL"
-	case StateSubmittingOffline:
-		projection.State = "metaDL"
+	case StateAccepted, StateStopped, StateSubmittingOffline:
 	case StateWaitingOffline:
-		projection.State = "downloading"
 		projection.Progress = roundedProgress(0.90 * download.OfflineProgress)
 	case StateSubmittingCopy:
-		projection.State = "moving"
 		projection.Progress = 0.90
 	case StateWaitingCopy:
-		projection.State = "moving"
 		projection.Progress = roundedProgress(0.90 + 0.09*download.CopyProgress)
 	case StateVerifyingLocal:
-		projection.State = "moving"
 		projection.Progress = 0.99
 	case StateCompleted:
-		projection.State = "stoppedUP"
 		projection.Progress = 1
-		projection.ETA = 0
-		projection.ContentPath = download.ContentPath
-	case StateFailed:
-		projection.State = "error"
-		projection.Progress = roundedProgress(download.QbitProgress)
-	case StateCancelRequested:
-		if download.LastError != "" {
-			projection.State = "error"
-		} else {
-			projection.State = "stoppedDL"
-		}
-		projection.Progress = roundedProgress(download.QbitProgress)
-	case StateCancelled:
-		projection.State = "stoppedDL"
-		projection.Progress = roundedProgress(download.QbitProgress)
-	case StateDeleteRequested:
-		projection.State = "error"
+	case StateFailed, StateCancelRequested, StateCancelled, StateDeleteRequested:
 		projection.Progress = roundedProgress(download.QbitProgress)
 	default:
 		return Projection{}, fmt.Errorf("state %s is not projectable", download.State)
 	}
-
-	projection.Completed = completedBytes(projection.Size, projection.Progress)
-	projection.Tags = download.Tags
 	return projection, nil
-}
-func completedBytes(size int64, progress float64) int64 {
-	if size <= 0 {
-		return 0
-	}
-	progress = clamp(progress)
-	completed := int64(float64(size) * progress)
-	if completed < 0 {
-		return 0
-	}
-	if completed > size {
-		return size
-	}
-	return completed
 }
 
 func validHash(hash string) bool {
@@ -299,13 +245,4 @@ func roundedProgress(value float64) float64 {
 
 func clamp(value float64) float64 {
 	return math.Max(0, math.Min(1, value))
-}
-
-func trailingSeparator(path string) string {
-	cleaned := filepath.Clean(path)
-	separator := string(filepath.Separator)
-	if strings.HasSuffix(cleaned, separator) {
-		return cleaned
-	}
-	return cleaned + separator
 }

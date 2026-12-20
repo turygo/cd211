@@ -2,7 +2,7 @@
 
 English | [简体中文](README.md)
 
-Use **115 offline downloads** for **instant results when a resource is already cached in the cloud**. CD211 replaces your qBittorrent download client, with CloudDrive2 copying the files to your NAS. Manage progress, retries, and settings in the Web UI.
+CD211 accepts torrents and magnets over aria2 RPC, uses **115 offline downloads**, and asks CloudDrive2 to copy the results to your NAS. Manage progress, retries, and settings in the Web UI.
 
 <p align="center">
   <img src="docs/assets/cd211-dashboard.png" alt="CD211 download dashboard">
@@ -32,19 +32,18 @@ Then create categories, such as `tv` for series and `movies` for films, and choo
 
 ### 3. Configure your download client
 
-Add a download client in your tool, select **qBittorrent** as the type, and enter the CD211 connection details:
+Generate an **aria2 RPC secret** in CD211 Settings. Select **Aria2** and point the client at CD211 (default port `8080`). No separate aria2 installation is required.
 
-| Field | Value |
+| Client | Example |
 |---|---|
-| Host | CD211 hostname or IP |
-| Port | `8080` |
-| Use SSL | Off (enable when using an HTTPS reverse proxy) |
-| Username | `admin` |
-| Password | The password you just set |
-| Category | An enabled CD211 category, such as `tv` or `movies` |
+| Sonarr | RPC Path `/aria2/tv/rpc`, Secret Token set to the secret |
+| Radarr | RPC Path `/aria2/movies/rpc`, Secret Token set to the secret |
+| AutoBangumi 3.3.6 | Host `http://<cd211-host>:8080/aria2/bangumi`, password set to the secret. The client appends `/jsonrpc`. |
 
-Run the connection test and save. You can now submit downloads.
+Use enabled category names. Leave Directory blank in Sonarr and Radarr. Set AutoBangumi's download path to the category staging directory. Test and save. The secret covers all enabled categories. Use a trusted network.
 
-Tools that support API key authentication can also use a qBittorrent API key generated in CD211 Settings.
+Before upgrading from the qBittorrent interface, back up SQLite and pause the clients. Old download keys are revoked. Native tokens and webhooks are retained. CD211 keeps previously completed and failed tasks out of Sonarr and Radarr polling lists to prevent repeated imports and searches. Before resuming AutoBangumi, match old tasks to GIDs by info hash and migrate series, deduplication and rename records.
+
+New explicit 115 failures, confirmed offline timeouts and executable payloads report `error`. Sonarr and Radarr decide whether to search again. Mount, connection and copy failures report `paused`; resolve the underlying issue and retry in CD211.
 
 [Changelog](CHANGELOG.md)

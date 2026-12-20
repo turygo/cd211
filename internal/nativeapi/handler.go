@@ -42,7 +42,7 @@ const (
 	minWaitTimeout     = time.Second
 	maxWaitTimeout     = 25 * time.Second
 
-	// Event feed parameter bounds. The limit mirrors the qBittorrent path:
+	// Event feed parameter bounds. The limit mirrors the aria2 path:
 	// default 100, maximum 500, with one store lookahead row (max 501). wait
 	// is a fixed absolute per-request deadline from 0 (single scan) up to
 	// 25s, so the server WriteTimeout always covers it plus one bounded
@@ -73,7 +73,7 @@ const (
 )
 
 // Config carries the request bounds and lifecycle dependency for the native
-// endpoints. The bounds mirror the qBittorrent adapter's limits so both
+// endpoints. The bounds mirror the aria2 adapter's limits so both
 // surfaces accept the same maximum body size and in-memory multipart
 // footprint; Shutdown is the generation lifecycle boundary for waiters.
 type Config struct {
@@ -952,7 +952,7 @@ func (h *Handler) model(download domain.Download) downloadModel {
 	}
 }
 
-// projectProgress uses the qBittorrent-compatible projection when the download
+// projectProgress uses the shared projection when the download
 // is projectable (all visible states), and falls back to the bounded persisted
 // qbit progress otherwise (hidden deletion states and unprojectable rows).
 func projectProgress(download domain.Download) float64 {

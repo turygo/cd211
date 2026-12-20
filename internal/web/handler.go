@@ -33,7 +33,7 @@ import (
 	"github.com/turygo/cd211/internal/fsafe"
 	"github.com/turygo/cd211/internal/logging"
 	"github.com/turygo/cd211/internal/outbox"
-	"github.com/turygo/cd211/internal/qbtkey"
+	"github.com/turygo/cd211/internal/rpckey"
 	"github.com/turygo/cd211/internal/session"
 	"github.com/turygo/cd211/internal/settings"
 	"github.com/turygo/cd211/internal/store"
@@ -113,11 +113,11 @@ type APITokenStore interface {
 	RevokeAPIToken(ctx context.Context, expectedVersion int64) error
 }
 
-// QBTAPIKeyStore 保存独立的 qBittorrent API 密钥，供设置页读取已保存的明文。
-type QBTAPIKeyStore interface {
-	GetQBTAPIKey(ctx context.Context) (qbtkey.Key, error)
-	GenerateQBTAPIKey(ctx context.Context, now time.Time) (qbtkey.Secret, error)
-	RevokeQBTAPIKey(ctx context.Context, expectedVersion int64) error
+// RPCSecretStore 保存独立的 aria2 RPC 密钥，供设置页读取已保存的明文。
+type RPCSecretStore interface {
+	GetRPCSecret(ctx context.Context) (rpckey.Key, error)
+	GenerateRPCSecret(ctx context.Context, now time.Time) (rpckey.Secret, error)
+	RevokeRPCSecret(ctx context.Context, expectedVersion int64) error
 }
 
 // SettingsDeps wires the authenticated settings page.
@@ -126,9 +126,9 @@ type SettingsDeps struct {
 	// Tokens persists the Automation API token lifecycle managed inside the
 	// Settings page. *store.Store implements it.
 	Tokens APITokenStore
-	// QBTKeys persists the independent qBittorrent-compatible API key
+	// RPCKeys persists the independent aria2 RPC secret
 	// lifecycle managed inside the Settings page.
-	QBTKeys QBTAPIKeyStore
+	RPCKeys RPCSecretStore
 	// Dial establishes CloudDrive2 test connections; nil uses the default
 	// *clouddrive.Client adapter.
 	Dial DialFunc
@@ -186,7 +186,7 @@ func displayVersion(version string) string {
 
 // New constructs the server-rendered operator interface.
 func New(config Config, credentials Credentials, repo Repository, sessions *session.Store, clock Clock, waker Waker, cloudStatus CloudStatus, filesystem Filesystem, settings SettingsDeps, webhooks outbox.EndpointRepository) (http.Handler, error) {
-	if isNil(credentials) || isNil(repo) || sessions == nil || isNil(clock) || isNil(waker) || isNil(cloudStatus) || isNil(filesystem) || isNil(settings.Store) || isNil(settings.Tokens) || isNil(settings.QBTKeys) || isNil(webhooks) {
+	if isNil(credentials) || isNil(repo) || sessions == nil || isNil(clock) || isNil(waker) || isNil(cloudStatus) || isNil(filesystem) || isNil(settings.Store) || isNil(settings.Tokens) || isNil(settings.RPCKeys) || isNil(webhooks) {
 		return nil, errors.New("web dependency is nil")
 	}
 	dial := settings.Dial
@@ -246,8 +246,8 @@ func New(config Config, credentials Credentials, repo Repository, sessions *sess
 	mux.Handle("POST /settings/save", h.auth(h.settingsSave, true))
 	mux.Handle("POST /settings/api-token/generate", h.auth(h.apiTokenGenerate, true))
 	mux.Handle("POST /settings/api-token/revoke", h.auth(h.apiTokenRevoke, true))
-	mux.Handle("POST /settings/qbt-api-key/generate", h.auth(h.qbtAPIKeyGenerate, true))
-	mux.Handle("POST /settings/qbt-api-key/revoke", h.auth(h.qbtAPIKeyRevoke, true))
+	mux.Handle("POST /settings/rpc-secret/generate", h.auth(h.rpcSecretGenerate, true))
+	mux.Handle("POST /settings/rpc-secret/revoke", h.auth(h.rpcSecretRevoke, true))
 	mux.Handle("POST /downloads/{hash}/start", h.auth(h.start, true))
 	mux.Handle("POST /downloads/{hash}/pause", h.auth(h.pause, true))
 	mux.Handle("POST /downloads/{hash}/retry", h.auth(h.retry, true))
@@ -299,7 +299,7 @@ func routeMethod(requestPath, requestMethod string) (string, bool) {
 	case "/logout", "/categories/save", "/settings/test", "/settings/save":
 		return http.MethodPost, true
 	case "/settings/api-token/generate", "/settings/api-token/revoke",
-		"/settings/qbt-api-key/generate", "/settings/qbt-api-key/revoke":
+		"/settings/rpc-secret/generate", "/settings/rpc-secret/revoke":
 		return http.MethodPost, true
 	case "/webhooks", "/webhook-deliveries":
 		if requestPath == "/webhooks" && requestMethod == http.MethodPost {
@@ -1051,7 +1051,7 @@ func (h *handler) settingsPage(w http.ResponseWriter, r *http.Request) {
 		plain(w, http.StatusInternalServerError, "Internal Server Error\n")
 		return
 	}
-	qbtAPIKeyView, err := h.qbtAPIKeyView(r)
+	rpcSecretView, err := h.rpcSecretView(r)
 	if err != nil {
 		plain(w, http.StatusInternalServerError, "Internal Server Error\n")
 		return
@@ -1063,15 +1063,15 @@ func (h *handler) settingsPage(w http.ResponseWriter, r *http.Request) {
 		notice, success = str.SettingsSaved, true
 	case r.URL.Query().Get("token-revoked") == "1":
 		notice, success = str.APITokenRevoked, true
-	case r.URL.Query().Get("qbt-api-key-revoked") == "1":
-		notice, success = str.QBTAPIKeyRevoked, true
+	case r.URL.Query().Get("rpc-secret-revoked") == "1":
+		notice, success = str.RPCSecretRevoked, true
 	}
 	view := SettingsView{
 		PageMeta:   pageMeta(str.TitleSettings, "settings", h.authSession(r).CSRFToken, requestLang(r)),
 		Values:     settingsFormFromValues(values),
 		Categories: buildSettingsCategoryPaths(categories, h.config.CloudRoot, h.config.LocalRoot),
 		Notice:     notice, Success: success,
-		APIToken: tokenView, QBTAPIKey: qbtAPIKeyView,
+		APIToken: tokenView, RPCSecret: rpcSecretView,
 	}
 	view.Path = "/settings"
 	h.render(w, http.StatusOK, "settings", view)
@@ -1158,7 +1158,7 @@ func (h *handler) renderSettings(w http.ResponseWriter, r *http.Request, status 
 		plain(w, http.StatusInternalServerError, "Internal Server Error\n")
 		return
 	}
-	qbtAPIKeyView, err := h.qbtAPIKeyView(r)
+	rpcSecretView, err := h.rpcSecretView(r)
 	if err != nil {
 		plain(w, http.StatusInternalServerError, "Internal Server Error\n")
 		return
@@ -1167,7 +1167,7 @@ func (h *handler) renderSettings(w http.ResponseWriter, r *http.Request, status 
 	view := SettingsView{
 		PageMeta: pageMeta(str.TitleSettings, "settings", h.authSession(r).CSRFToken, requestLang(r)),
 		Values:   form, Categories: buildSettingsCategoryPaths(categories, h.config.CloudRoot, h.config.LocalRoot),
-		Notice: notice, Success: success, APIToken: tokenView, QBTAPIKey: qbtAPIKeyView,
+		Notice: notice, Success: success, APIToken: tokenView, RPCSecret: rpcSecretView,
 	}
 	view.Path = "/settings"
 	h.render(w, status, "settings", view)
@@ -1197,17 +1197,17 @@ func (h *handler) apiTokenGenerate(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/settings", http.StatusSeeOther)
 }
 
-// qbtAPIKeyView 读取已保存的 qBittorrent API 密钥，供设置页按需显示。
-func (h *handler) qbtAPIKeyView(r *http.Request) (QBTAPIKeyView, error) {
-	info, err := h.settings.QBTKeys.GetQBTAPIKey(r.Context())
-	if errors.Is(err, qbtkey.ErrNotFound) {
-		return QBTAPIKeyView{}, nil
+// rpcSecretView 读取已保存的 aria2 RPC 密钥，供设置页按需显示。
+func (h *handler) rpcSecretView(r *http.Request) (RPCSecretView, error) {
+	info, err := h.settings.RPCKeys.GetRPCSecret(r.Context())
+	if errors.Is(err, rpckey.ErrNotFound) {
+		return RPCSecretView{}, nil
 	}
 	if err != nil {
-		return QBTAPIKeyView{}, err
+		return RPCSecretView{}, err
 	}
 	str := tr(requestLang(r))
-	return QBTAPIKeyView{
+	return RPCSecretView{
 		Configured: true, Secret: string(info.Secret), Hint: info.Hint,
 		GeneratedAt: displayTime(info.UpdatedAt, str), RowVersion: info.RowVersion,
 	}, nil
@@ -1229,26 +1229,26 @@ func (h *handler) apiTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/settings?token-revoked=1", http.StatusSeeOther)
 }
 
-func (h *handler) qbtAPIKeyGenerate(w http.ResponseWriter, r *http.Request) {
-	if _, err := h.settings.QBTKeys.GenerateQBTAPIKey(r.Context(), h.clock.Now().UTC()); err != nil {
-		qbtAPIKeyError(w, err)
+func (h *handler) rpcSecretGenerate(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.settings.RPCKeys.GenerateRPCSecret(r.Context(), h.clock.Now().UTC()); err != nil {
+		rpcSecretError(w, err)
 		return
 	}
 	http.Redirect(w, r, "/settings", http.StatusSeeOther)
 }
 
-// qbtAPIKeyRevoke handles POST /settings/qbt-api-key/revoke.
-func (h *handler) qbtAPIKeyRevoke(w http.ResponseWriter, r *http.Request) {
+// rpcSecretRevoke handles POST /settings/rpc-secret/revoke.
+func (h *handler) rpcSecretRevoke(w http.ResponseWriter, r *http.Request) {
 	expected, ok := expectedTokenVersion(r)
 	if !ok {
 		plain(w, http.StatusBadRequest, "Bad Request\n")
 		return
 	}
-	if err := h.settings.QBTKeys.RevokeQBTAPIKey(r.Context(), expected); err != nil {
-		qbtAPIKeyError(w, err)
+	if err := h.settings.RPCKeys.RevokeRPCSecret(r.Context(), expected); err != nil {
+		rpcSecretError(w, err)
 		return
 	}
-	http.Redirect(w, r, "/settings?qbt-api-key-revoked=1", http.StatusSeeOther)
+	http.Redirect(w, r, "/settings?rpc-secret-revoked=1", http.StatusSeeOther)
 }
 
 // expectedTokenVersion parses the form's expected_version CAS field, which
@@ -1265,11 +1265,11 @@ func expectedTokenVersion(r *http.Request) (int64, bool) {
 	return version, true
 }
 
-func qbtAPIKeyError(w http.ResponseWriter, err error) {
+func rpcSecretError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, qbtkey.ErrNotFound):
+	case errors.Is(err, rpckey.ErrNotFound):
 		plain(w, http.StatusNotFound, "Not Found\n")
-	case errors.Is(err, qbtkey.ErrConflict):
+	case errors.Is(err, rpckey.ErrConflict):
 		plain(w, http.StatusConflict, "Conflict\n")
 	default:
 		plain(w, http.StatusInternalServerError, "Internal Server Error\n")

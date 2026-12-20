@@ -329,32 +329,50 @@ func TestRecoveryHarnessInterruptedLocalCleanup(t *testing.T) {
 func TestRecoveryHarnessOfflineDeadlineAttribution(t *testing.T) {
 	for _, state := range []domain.State{domain.StateSubmittingOffline, domain.StateWaitingOffline} {
 		for _, item := range []struct {
-			name string
-			err  error
-			want domain.ProblemCode
+			name   string
+			status clouddrive.OfflineState
+			err    error
+			want   domain.ProblemCode
 		}{
-			{"unreachable", &clouddrive.Error{Kind: clouddrive.ErrorTemporary}, domain.ProblemCloudUnreachableTimeout},
-			{"authentication", &clouddrive.Error{Kind: clouddrive.ErrorUnauthorized}, domain.ProblemCloudAuthenticationTimeout},
-			{"downloading", nil, domain.ProblemOfflineTimeout},
+			{name: "unreachable", err: &clouddrive.Error{Kind: clouddrive.ErrorTemporary}, want: domain.ProblemCloudUnreachableTimeout},
+			{name: "authentication", err: &clouddrive.Error{Kind: clouddrive.ErrorUnauthorized}, want: domain.ProblemCloudAuthenticationTimeout},
+			{name: "missing", want: domain.ProblemCloudResponseInvalid},
+			{name: "folder unavailable", err: &clouddrive.Error{Kind: clouddrive.ErrorNotFound}, want: domain.ProblemCloudResponseInvalid},
+			{name: "unknown", status: "unknown", want: domain.ProblemCloudResponseInvalid},
+			{name: "wrong hash", status: clouddrive.OfflineDownloading, want: domain.ProblemCloudResponseInvalid},
+			{name: "pending", status: clouddrive.OfflineInit, want: domain.ProblemOfflineTimeout},
+			{name: "downloading", status: clouddrive.OfflineDownloading, want: domain.ProblemOfflineTimeout},
+			{name: "failed", status: clouddrive.OfflineError, want: domain.ProblemOfflineDownloadFailed},
+			{name: "finished", status: clouddrive.OfflineFinished},
 		} {
 			t.Run(string(state)+"/"+item.name, func(t *testing.T) {
 				h := newRecoveryHarness(t)
 				d := h.add("0123456789012345678901234567890123456789")
 				h.cloud.ensureOffline = func(_ context.Context, spec clouddrive.OfflineSpec) (clouddrive.OfflineTask, error) {
-					if state == domain.StateSubmittingOffline && item.err != nil {
-						return clouddrive.OfflineTask{}, item.err
-					}
 					return clouddrive.OfflineTask{Name: "payload.mkv", SourcePath: "/cloud/payload.mkv", InfoHash: spec.Hash, State: clouddrive.OfflineDownloading}, nil
 				}
-				h.cloud.inspectOffline = func(context.Context, string, string) (clouddrive.OfflineTask, bool, error) {
-					return clouddrive.OfflineTask{Name: "payload.mkv", SourcePath: "/cloud/payload.mkv", InfoHash: d.Hash, State: clouddrive.OfflineDownloading}, true, item.err
+				phase := h.reach(d.Hash, state)
+				h.cloud.ensureOffline = func(context.Context, clouddrive.OfflineSpec) (clouddrive.OfflineTask, error) {
+					t.Fatal("expired phase resubmitted offline content")
+					return clouddrive.OfflineTask{}, nil
 				}
-				h.reach(d.Hash, state)
-				h.step(d.Hash)
-				h.clock.now = h.clock.now.Add(h.scheduler.config.OfflineTimeout)
-				failed := h.step(d.Hash)
-				if failed.State != domain.StateFailed || failed.LastErrorCode != string(item.want) {
-					t.Fatalf("deadline attribution=%+v, want %s", failed, item.want)
+				h.cloud.inspectOffline = func(_ context.Context, folder, hash string) (clouddrive.OfflineTask, bool, error) {
+					if folder != d.CloudFolder || hash != d.Hash {
+						t.Fatalf("deadline inspected %q/%q, want %q/%q", folder, hash, d.CloudFolder, d.Hash)
+					}
+					if item.name == "wrong hash" {
+						hash = "ffffffffffffffffffffffffffffffffffffffff"
+					}
+					return clouddrive.OfflineTask{Name: "payload.mkv", SourcePath: "/cloud/payload.mkv", InfoHash: hash, State: item.status}, item.status != "", item.err
+				}
+				h.clock.now = phase.PhaseStartedAt.Add(h.scheduler.config.OfflineTimeout)
+				result := h.step(d.Hash)
+				if item.want == "" {
+					if result.State != domain.StateSubmittingCopy || result.CloudResultPath != "/cloud/payload.mkv" || result.OfflineProgress != 1 || result.LastErrorCode != "" {
+						t.Fatalf("finished offline task did not advance at the deadline: %+v", result)
+					}
+				} else if result.State != domain.StateFailed || result.LastErrorCode != string(item.want) {
+					t.Fatalf("deadline attribution=%+v, want %s", result, item.want)
 				}
 			})
 		}

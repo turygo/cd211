@@ -2,7 +2,7 @@
 
 [English](README_EN.md) | 简体中文
 
-通过 **115 离线下载**，命中云端资源即可**秒下**。用 CD211 替代 qBittorrent 下载客户端，再由 CloudDrive2 将文件复制到 NAS。进度、重试和配置都在 Web 界面管理。
+CD211 通过 aria2 RPC 接收磁力链接和种子，交给 **115 离线下载**，再由 CloudDrive2 将文件复制到 NAS。进度、重试和配置都在 Web 界面管理。
 
 <p align="center">
   <img src="docs/assets/cd211-dashboard.png" alt="CD211 下载任务面板">
@@ -32,19 +32,18 @@ CloudDrive2 需使用同一 `PGID`，并以 `umask 0002` 启动，让各服务�
 
 ### 3. 配置下载客户端
 
-在你的工具中添加下载客户端，类型选择 **qBittorrent**，填写 CD211 的连接信息：
+在 CD211 设置页生成 **aria2 RPC 密钥**。下载客户端选择 **Aria2**，主机和端口指向 CD211，默认端口为 `8080`。无需另装 aria2。
 
-| 字段 | 填写内容 |
+| 客户端 | 配置示例 |
 |---|---|
-| 主机 | CD211 的主机名或 IP |
-| 端口 | `8080` |
-| 使用 SSL | 关闭（使用 HTTPS 反向代理时开启） |
-| 用户名 | `admin` |
-| 密码 | 刚设置的密码 |
-| 分类 | CD211 中已启用的分类，如 `tv` 或 `movies` |
+| Sonarr | RPC Path 填 `/aria2/tv/rpc`，Secret Token 填密钥 |
+| Radarr | RPC Path 填 `/aria2/movies/rpc`，Secret Token 填密钥 |
+| AutoBangumi 3.3.6 | 地址填 `http://<cd211-host>:8080/aria2/bangumi`，密码填密钥；客户端自动追加 `/jsonrpc` |
 
-连接测试通过后保存，即可正常提交下载。
+将示例中的分类名换成已启用的分类。Sonarr 和 Radarr 的 Directory 留空。AutoBangumi 的下载目录应与对应分类的暂存目录一致。测试连接后保存。密钥可访问所有启用的分类，请仅在可信网络使用。
 
-支持密钥认证的工具也可使用 CD211 设置页生成的 qBittorrent API 密钥。
+从 qBittorrent 接口升级前，备份数据库并暂停客户端。旧密钥失效，原生 API 令牌和 Webhook 保留。升级前已完成或失败的任务保留在 CD211 中，不再出现在 Sonarr 和 Radarr 的轮询列表里，避免重复导入和集中重搜。AutoBangumi 需按种子的 InfoHash 将旧任务关联到新 GID，并迁移番剧、去重和改名记录后再恢复自动整理。
+
+新任务遇到 115 明确失败、确认超时或可执行文件时，CD211 返回 `error`，由 Sonarr 和 Radarr 按原设置决定是否重新搜索。挂载、连接和复制故障返回 `paused`，排障后在 CD211 重试。
 
 [更新记录](CHANGELOG.md)

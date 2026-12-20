@@ -38,7 +38,7 @@ type DownloadFile struct {
 	Priority     int64
 }
 
-// FileOverride stores the durable qBittorrent-visible path and priority.
+// FileOverride stores the durable persisted path and priority.
 type FileOverride struct {
 	DownloadHash string
 	FileIndex    int64

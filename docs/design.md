@@ -6,7 +6,7 @@
 
 ## 1. Summary
 
-CD211 is a qBittorrent WebAPI-compatible download client for Sonarr and Radarr. It translates torrent submissions into this workflow:
+CD211 is an aria2 RPC-compatible download client for Sonarr, Radarr and AutoBangumi. It translates torrent submissions into this workflow:
 
 1. Submit a magnet to the 115 offline downloader through CloudDrive2.
 2. Wait for the 115 offline task to finish.
@@ -14,13 +14,13 @@ CD211 is a qBittorrent WebAPI-compatible download client for Sonarr and Radarr. 
 4. Expose the download as completed only after the local content path is verified.
 5. Keep the completed record visible until Sonarr or Radarr removes it.
 
-CD211 is not a BitTorrent client and does not seed. qBittorrent is only the compatibility protocol presented to upstream applications.
+CD211 is not a BitTorrent client and does not seed. aria2 is only the compatibility protocol presented to upstream applications.
 
 On completion or failure, CD211 also emits signed outbound webhook notifications for external automation and monitoring. Events and their deliveries are committed transactionally with the download mutation and delivered by an independent in-process dispatcher; they are a notification channel and never replace the Sonarr/Radarr polling and import flow.
 
-Alongside the qBittorrent-compatible surface, CD211 exposes a native automation API authenticated by a single system-generated `cd211_api_` Automation Token. The qBittorrent `/api/v2` surface instead accepts either its durable `SID` session cookie or an independent `qbt_` API key. The native API submits magnet and torrent downloads, queries durable download state, waits for a terminal outcome, and pulls completed and failed events; it performs no broad management or control actions. Automation consumers may use either surface, but credentials are scoped to one surface and are not interchangeable.
+Native automation uses its own `cd211_api_` Bearer token at `/api/v1`. The aria2 secret is independent of both the operator login and native authentication.
 
-The first release targets the qBittorrent API calls made by current Sonarr and Radarr versions. It does not attempt to emulate the complete qBittorrent API.
+The supported RPC methods target Sonarr, Radarr and AutoBangumi.
 
 ## 2. Problem
 
@@ -36,7 +36,7 @@ CD211 makes the complete 115-to-NAS workflow one durable download-client service
 
 ## 3. Goals
 
-1. Pass the Sonarr and Radarr qBittorrent download-client connection tests.
+1. Pass the Sonarr and Radarr aria2 download-client connection tests.
 2. Accept magnet links and uploaded `.torrent` files from Sonarr and Radarr.
 3. Submit supported torrents to 115 through CloudDrive2.
 4. Copy finished cloud content into a category-specific NAS staging directory.
@@ -46,15 +46,15 @@ CD211 makes the complete 115-to-NAS workflow one durable download-client service
 8. Provide a small Web UI for status, errors, retry, cancellation, removal, and category configuration.
 9. Run as one NAS container without Redis.
 10. Deliver signed, retryable outbound webhook notifications for completed and failed downloads from a transactional outbox, with per-endpoint subscriptions, dead-lettering, and manual replay.
-11. Expose a native automation API — Bearer-token submission, status query, terminal wait, and a completed/failed event pull feed — alongside the qBittorrent compatibility surface.
+11. Expose a native automation API — Bearer-token submission, status query, terminal wait, and a completed/failed event pull feed — alongside the aria2 compatibility surface.
 
 ## 4. Non-goals
 
 The first release will not:
 
 - Implement BitTorrent peer transfer, seeding, ratios, tracker management, piece state, or bandwidth control.
-- Implement the complete qBittorrent WebAPI.
-- Support arbitrary qBittorrent desktop or mobile clients.
+- Implement the complete aria2 WebAPI.
+- Support arbitrary aria2 desktop or mobile clients.
 - Integrate directly with indexers or Prowlarr.
 - Trigger Sonarr or Radarr import callbacks. Their normal polling and Completed Download Handling remain authoritative; outbound domain webhooks (Section 7.5) are a separate notification channel and never act as an import trigger.
 - Expose broad native management or control actions beyond the shipped submit, query, terminal-wait, and event-pull surface. The native API accepts submissions and reads state; it does not retry, cancel, delete, or mutate categories, and events are pulled out, never delivered inbound.
@@ -63,16 +63,16 @@ The first release will not:
 - Support v2-only torrents unless 115 and CloudDrive2 are verified to accept them.
 - Provide multi-instance or distributed-worker operation.
 - Require Redis, BullMQ, or a separate workflow engine.
-- Delete the 115 cloud copy as an implicit side effect of qBittorrent `deleteFiles=true`.
+- Delete the 115 cloud copy as an implicit side effect of RPC removal.
 
 ## 5. Terminology
 
-- **Upstream**: Sonarr, Radarr, or another caller of the qBittorrent-compatible API.
+- **Upstream**: Sonarr, Radarr, or another caller of the aria2-compatible API.
 - **Offline task**: the 115 offline-download task exposed by CloudDrive2.
 - **Copy task**: the CloudDrive2 task that copies cloud content to local NAS storage. Its identity is the exact `(source, workspace)` pair.
-- **Logical save path**: the category root requested by qBittorrent and persisted as `save_path`. It remains the qBittorrent-facing path, not the physical destination for a new isolated copy.
+- **Logical save path**: the category root requested by aria2 and persisted as `save_path`. It remains the aria2-facing path, not the physical destination for a new isolated copy.
 - **Workspace path**: the exact per-download physical staging directory `<logical save path>/.cd211/<lowercase 40-character hash>`, persisted as `workspace_path`. An empty value is the explicit legacy shared-layout boundary.
-- **Content path**: the exact verified local file or torrent root exposed as qBittorrent `content_path`; for isolated rows it is inside `workspace_path`.
+- **Content path**: the exact verified local file or torrent root exposed as `files[].path`; for isolated rows it is inside `workspace_path`.
 - **Reconciler**: the in-process worker that advances durable downloads through the workflow.
 - **Outbox**: the durable `domain_events` table into which domain events are written in the same transaction as the download mutation that produced them.
 - **Webhook endpoint**: an operator-configured named receiver URL with its own signing secret and optional bearer token.
@@ -114,7 +114,7 @@ Local cleanup failures retain their existing durable problem code and safe API m
 
 ```mermaid
 flowchart LR
-    ARR[Sonarr / Radarr] -->|qBittorrent /api/v2: SID or qbt_ Bearer| API[HTTP API]
+    ARR[Sonarr / Radarr / AutoBangumi] -->|aria2 XML-RPC or JSON-RPC| API[HTTP API]
     AUT[Automation Client] -->|cd211_api_ Bearer /api/v1| API
     WEB[CD211 Web UI] --> API
     API --> DB[(SQLite)]
@@ -127,16 +127,16 @@ flowchart LR
     DISP -->|signed HTTPS| RX[Webhook Receivers]
 ```
 
-The logical save path is the shared category root requested by qBittorrent. For each new download CD211 creates one isolated workspace at the exact `<logical save path>/.cd211/<lowercase hash>` and sends that workspace—not the logical root—to CloudDrive2 as the copy destination. The verified `content_path` is the exact file or torrent root inside that workspace. An empty `workspace_path` marks a row retained in the legacy shared layout; those rows continue using their historical save-path behavior until cleaned up. All four services must see the shared root and every nested workspace at the same absolute path. A later category or root setting change never relocates a frozen row.
+The logical save path is the shared category root requested by aria2. For each new download CD211 creates one isolated workspace at the exact `<logical save path>/.cd211/<lowercase hash>` and sends that workspace—not the logical root—to CloudDrive2 as the copy destination. The verified `content_path` is the exact file or torrent root inside that workspace. An empty `workspace_path` marks a row retained in the legacy shared layout; those rows continue using their historical save-path behavior until cleaned up. All four services must see the shared root and every nested workspace at the same absolute path. A later category or root setting change never relocates a frozen row.
 
 CD211 is one process with six internal components:
 
 ### 7.1 HTTP API
 
-- Implements the supported qBittorrent compatibility profile.
-- Authenticates callers with credentials scoped to either `/api/v2` or `/api/v1`, then validates inputs.
+- Implements the supported aria2 compatibility profile.
+- Authenticates callers with credentials scoped to either `/aria2` or `/api/v1`, then validates inputs.
 - Persists submissions, category changes, retries, cancellations, and removals.
-- The qBittorrent compatibility profile accepts GET and POST for `app/webapiVersion`, `app/version`, `app/preferences`, `torrents/categories`, `torrents/info`, `torrents/properties`, and `torrents/files`. The supported ANI-RSS mutations persist tags, task names, file priorities and renames, start stopped tasks, disable automatic management, and update pristine save locations. Unsupported transfer controls and `/torrents/resume` remain unavailable.
+- Provides category-specific RPC paths; see Section 11.
 - Never waits for a complete 115 or copy operation.
 
 ### 7.2 Reconciler
@@ -175,8 +175,8 @@ CD211 is one process with six internal components:
 ### 7.6 Native Automation API
 
 - Mounted at `/api/v1` in the configured runtime. The setup-mode mux answers every `/api/v1/*` path with an unauthenticated JSON 503 until first-run setup completes.
-- Authentication is the single system-generated global `cd211_api_` Automation Token, read from the store on every request so generation and revocation apply immediately. Only `Authorization: Bearer <cd211_api_ token>` is accepted; `qbt_` keys, SID cookies, and the admin password are ignored. The authenticated Settings page displays the persisted plaintext on every visit; token material is never logged.
-- `POST /api/v1/downloads` accepts a strict JSON magnet body `{magnet, category, stopped}` or a multipart form with a `torrent` file plus `category`/`stopped`, through the same shared submission service as the qBittorrent adapter (Section 11.4). New and revived submissions answer 201 with a `Location` header; an existing active row answers 200 unchanged. The body is `{created, download}`.
+- Authentication is the single system-generated global `cd211_api_` Automation Token, read from the store on every request so generation and revocation apply immediately. Only `Authorization: Bearer <cd211_api_ token>` is accepted; `rpc_` keys, SID cookies, and the admin password are ignored. The authenticated Settings page displays the persisted plaintext on every visit; token material is never logged.
+- `POST /api/v1/downloads` accepts a strict JSON magnet body `{magnet, category, stopped}` or a multipart form with a `torrent` file plus `category`/`stopped`, through the same shared submission service as the aria2 adapter (Section 11). New and revived submissions answer 201 with a `Location` header; an existing active row answers 200 unchanged. The body is `{created, download}`.
 - `GET /api/v1/downloads/{hash}` returns the query model: persisted uppercase state, projected progress, `row_version` as version, terminal/outcome mapping, sanitized error, timestamps, additive nullable `workspace_path`, content path, and `links`. `workspace_path` is null for legacy shared-layout rows and the exact per-hash workspace for isolated rows. Additive nullable `error_code` and `next_retry_at` fields carry the durable problem code and the scheduled retry time when present; existing response semantics remain compatible. A `DELETED` row remains queryable; a never-existing hash is 404. `submission_uri`, raw sources, tracker passkeys, and cloud credentials are never exposed.
 - `GET /api/v1/downloads/{hash}/wait?timeout=1s..25s` is terminal-only: it answers 200 with the model once the download reaches `COMPLETED`, `FAILED`, `CANCELLED`, or `DELETED`, and 204 with the `X-CD211-Download-Version` header on timeout or runtime shutdown. `STOPPED` and all request/in-progress states stay non-terminal. Waiters observe the process-owned event signal (Section 7.5) without holding a database transaction.
 - `GET /api/v1/events` pulls `download.completed` and `download.failed` events with strict `cursor`/`types`/`hash`/`limit`/`wait` parameters. The cursor is an opaque base64url versioned cursor over the monotonic `domain_events.sequence`; omitting it starts at the oldest retained event and the literal `latest` starts after the current high-water. Each scan snapshots the signal, reads the high-water, and lists matching rows with index-backed queries; pages are `{items, next_cursor, has_more}` and advance over hidden types without rescanning. Delivery is at-least-once and the immutable event ID is the idempotency key; failed-event errors are sanitized, including frozen paths. `wait` long-polls up to 25s on the shared signal.
@@ -227,7 +227,7 @@ The container-level identity pair `PUID`/`PGID` is not read by the binary either
 
 Every other runtime setting — the CloudDrive2 connection, the cloud and local roots, and the phase timeouts — is configured in the first-run web setup wizard or the Settings page and persisted in the SQLite `settings` table (Section 8.1).
 
-The operator username for the Web UI and the qBittorrent-compatible API is fixed to `admin`. The password is chosen during first-run setup — there is no default password — and can be changed from the Web UI afterwards; the current password hash is persisted in SQLite. This is a trusted-LAN appliance; the HTTP port must never be exposed to the public Internet (Section 8 operational constraints). Until setup completes the service answers only the setup wizard, so anyone on the LAN can claim the instance; the password should be set as soon as the container starts.
+The operator username for the Web UI is fixed to `admin`. The password is chosen during first-run setup — there is no default password — and can be changed from the Web UI afterwards; the current password hash is persisted in SQLite. This is a trusted-LAN appliance; the HTTP port must never be exposed to the public Internet (Section 8 operational constraints). Until setup completes the service answers only the setup wizard, so anyone on the LAN can claim the instance; the password should be set as soon as the container starts.
 
 CloudDrive2 transport uses certificate-verified TLS by default. The insecure opt-in (`cd2.insecure`) is set in the wizard or the Settings page, for a trusted local deployment whose CloudDrive2 endpoint only supports plaintext gRPC.
 
@@ -286,7 +286,7 @@ The CloudDrive2 password is stored plaintext in this table. The CloudDrive2 API 
 
 **Startup state machine.** At boot, CD211 loads the settings and switches on `setup.completed_at`:
 
-- **Absent** — setup mode. The HTTP root serves the wizard routes (`/setup` and its POST endpoints), `/healthz` returns 200, `/readyz` and every `/api/v2/*` route return 503 with a plain-text body, and every other path redirects to `/setup`. There is no fallback to other configuration sources and no default password.
+- **Absent** — setup mode. The HTTP root serves the wizard routes (`/setup` and its POST endpoints), `/healthz` returns 200, `/readyz` and every `/aria2/*` route return 503 with a plain-text body, and every other path redirects to `/setup`. There is no fallback to other configuration sources and no default password.
 - **Present and valid** — the full runtime is built from the stored values and installed as the HTTP root.
 - **Present but invalid** — a startup error; CD211 exits instead of silently falling back to setup mode.
 
@@ -323,7 +323,7 @@ DELETE_REQUESTED
 DELETED
 ```
 
-`FAILED`, `CANCELLED`, and `COMPLETED` are visible terminal states. `DELETED` is retained only for bounded internal cleanup and is not returned by `/torrents/info`.
+`FAILED`, `CANCELLED`, and `COMPLETED` are visible terminal states. `DELETED` is retained only for bounded internal cleanup and is not returned by RPC lists.
 
 ### 9.2 Normal Flow
 
@@ -356,7 +356,7 @@ stateDiagram-v2
     CANCEL_REQUESTED --> CANCELLED
 ```
 
-`DELETE_REQUESTED` can be entered from any visible state through the qBittorrent delete endpoint. The item is hidden from `/torrents/info` while cleanup progresses, then advances to `DELETED`. A blocked cleanup with an operator-visible error remains queryable and can be retried without discarding the original delete intent. This path is separate from the Web UI Cancel action, which preserves a visible `CANCELLED` record.
+`DELETE_REQUESTED` can be entered from any visible state through the aria2 delete endpoint. The item is hidden from RPC lists while cleanup progresses, then advances to `DELETED`. A blocked cleanup with an operator-visible error remains queryable and can be retried without discarding the original delete intent. This path is separate from the Web UI Cancel action, which preserves a visible `CANCELLED` record.
 
 ### 9.3 Transition Rules
 
@@ -423,7 +423,7 @@ CD211 resolves the candidate beneath the row's physical root: `workspace_path` f
 - it is not the category save root itself;
 - the expected torrent root or single-file name matches the downloaded content.
 
-The exact verified path is saved as `content_path`. Only then is the qBittorrent state reported as completed. Uploaded torrents verify against their persisted expected kind; a magnet has no expected kind, so the same root-confined, symlink-rejecting check accepts only a regular file or a directory and persists the observed `is_multi_file`, measured size, and content path before completing.
+The exact verified path is saved as `content_path`. Only then is the aria2 state reported as completed. Uploaded torrents verify against their persisted expected kind; a magnet has no expected kind, so the same root-confined, symlink-rejecting check accepts only a regular file or a directory and persists the observed `is_multi_file`, measured size, and content path before completing.
 
 ### 9.4 Retry and Timeout Policy
 
@@ -451,217 +451,22 @@ Manual Retry resumes from the earliest safe phase encoded by persisted upstream 
 
 Offline submission and waiting use the same last-observation deadline classification as copying. Successful observations clear transient problems, so a recovered connection does not mask a later genuine `offline_timeout`. A local verification timeout retries through `SUBMITTING_COPY`: the finished remote copy record and incomplete local output must be cleared before a replacement copy.
 
-## 10. qBittorrent State Projection
+## 10. aria2 State Projection
 
-CD211 projects its richer workflow into qBittorrent's smaller status model:
+`waiting` covers accepted work and ongoing work of unknown size. Active byte counts stay below the total until local verification succeeds. `complete` carries absolute file paths. `error` is limited to `offline_download_failed`, `offline_timeout` after a final upstream check, and `unsafe_executable`. Local, authentication, copy and uncertain upstream failures are `paused`. Failed jobs never expose a real import path.
 
-| CD211 state | qBittorrent `state` | `progress` | Upstream meaning |
-|---|---|---:|---|
-| `ACCEPTED` | `queuedDL` | 0 | Queued |
-| `STOPPED` | `stoppedDL` | 0 | Accepted but not started |
-| `SUBMITTING_OFFLINE` | `metaDL` | 0 | Resolving/submitting metadata |
-| `WAITING_OFFLINE` | `downloading` | 0.00-0.90 | Downloading |
-| `SUBMITTING_COPY` | `moving` | 0.90 | Downloading |
-| `WAITING_COPY` | `moving` | 0.90-0.99 | Downloading |
-| `VERIFYING_LOCAL` | `moving` | 0.99 | Downloading |
-| `COMPLETED` | `stoppedUP` | 1.00 | Completed and importable |
-| `FAILED` | `error` | last value | Warning/manual intervention |
-| `CANCEL_REQUESTED` | `stoppedDL` | last value | Paused during cancellation |
-| `CANCELLED` | `stoppedDL` | last value | Cancelled |
+XML list calls omit pre-upgrade successes and failures until an explicit retry or revival. Arr can retry a pending import even when a task is paused. Looking up a historical GID directly reports `paused` over XML. JSON clients can still read the files of previously renamed AutoBangumi tasks; those tasks are paused to avoid applying episode offsets twice. The database retains their original terminal status.
 
-The scalar qBittorrent progress is synthesized:
+## 11. aria2 Compatibility Profile
 
-```text
-WAITING_OFFLINE: 0.90 * offline_progress
-WAITING_COPY:    0.90 + 0.09 * copy_progress
-VERIFYING_LOCAL: 0.99
-COMPLETED:       1.00
-```
+POST `/aria2/{category}/rpc` (XML-RPC) or `/aria2/{category}/jsonrpc` (JSON-RPC 2.0). The first parameter is `token:<rpc_secret>`. A shared secret authorizes enabled categories. Each call is confined to the named category. Do not put credentials in URLs. Generate a new secret in Settings after upgrading.
 
-`offline_progress` and `copy_progress` remain separately visible in the CD211 Web UI.
+- `getVersion`, `getGlobalOption`: connection checks and the logical download root.
+- `addUri`, `addTorrent`: one magnet, public torrent URL or base64 torrent. The optional `dir` must be inside the category. Arr retries return the existing GID for a listed task in that category. Hidden historical tasks and AutoBangumi duplicates return a duplicate fault. Duplicate submissions cannot schedule a second copy.
+- `tellActive`, `tellWaiting`, `tellStopped`, `tellStatus`, `getFiles`: status, selection, progress and absolute paths. GIDs are 16 hexadecimal characters. `infoHash` is the original torrent identity.
+- `pause`, `forcePause`, `unpause`, `forceRemove`, `removeDownloadResult`: guarded durable transitions; RPC removal retains files. AutoBangumi handles local renames and moves. `changeOption` accepts only a validated directory and does not transfer ownership of moved files.
 
-For isolated downloads, qBittorrent `save_path` remains the logical category root for compatibility, while `content_path` is the verified path inside that download's workspace. The native API and Web detail additionally expose `workspace_path`; this additive field is null for legacy rows.
-
-Sonarr and Radarr treat qBittorrent `error` as a warning rather than guaranteed failed-download handling. CD211 must not claim automatic blocklisting or automatic release replacement.
-
-## 11. qBittorrent Compatibility Profile
-
-CD211 reports qBittorrent WebAPI version `2.11.0`. This implies support for the modern `stopped` add parameter and `stoppedUP`/`stoppedDL` state names.
-
-Every `/api/v2` route requires authentication except `POST /api/v2/auth/login`. Health checks are service-native routes outside this namespace.
-The read-compatible endpoints are exactly `app/webapiVersion`, `app/version`, `app/preferences`, `torrents/categories`, `torrents/info`, `torrents/properties`, and `torrents/files`; each accepts both GET and POST and has identical response semantics. POST is not accepted for mutation endpoints unless explicitly listed below.
-
-### 11.1 Authentication
-
-Protected requests have two authentication paths. If `Authorization` is absent, CD211 validates the `SID` cookie described below. If the header is present, it takes precedence and the request must contain exactly one value in the exact form `Authorization: Bearer qbt_<key>`; malformed, unknown, or revoked keys receive the same HTTP 403 as an invalid SID and never fall back to a valid cookie sent with the request. Repository failures return HTTP 500.
-
-The `qbt_` key authorizes only `/api/v2`; it does not authorize the native `/api/v1` surface, whose independent `cd211_api_` token likewise does not authorize `/api/v2`. Key verification reads the stored digest for every request, so revocation applies immediately. After either SID or Bearer authentication succeeds, unsafe requests that include `Origin` must be same-origin; Bearer does not bypass this check. Non-browser requests without `Origin` retain the existing behavior and are allowed.
-
-#### `POST /api/v2/auth/login`
-
-Input: form fields `username` and `password`.
-
-Success:
-
-```text
-HTTP 200
-Set-Cookie: SID=<opaque-session-id>; Path=/; Expires=<UTC session expiry>; Max-Age=<positive whole seconds until expiry>; HttpOnly; SameSite=Lax; Secure=<when HTTPS>
-Body: Ok.
-```
-
-The client cookie contains the raw SID: 32 bytes from a cryptographically secure random source, encoded as 43 base64url characters. It carries no user or credential data. CD211 hashes the canonical SID text with SHA-256 and stores only the 32-byte digest in SQLite, together with an independent Web UI CSRF token and UTC creation and expiry timestamps; the raw SID is never persisted.
-
-The setup wizard, Web UI, and qBittorrent-compatible API use the same bounded set of 256 sessions and the same durable revocation state. A successful login issues a persistent cookie with a sliding 30-day expiry. Once at least 24 hours have elapsed since issue or the last renewal, the next authenticated request extends the database expiry and reissues the cookie; renewal does not rotate the SID or CSRF token. Web UI and qBittorrent logins remain valid across settings hot swaps and service restarts that use the same database. HTTPS responses mark the SID cookie `Secure`.
-
-Invalid credentials return HTTP 200 with body `Fails.`. Five failures from one client address within five minutes create a 15-minute authentication ban. Unlike authenticated sessions, failed-login counters and bans remain bounded in process memory and are not persisted. Banned login attempts return HTTP 403. A missing, malformed, revoked, or expired SID also returns HTTP 403, matching qBittorrent behavior; a session-repository failure returns HTTP 500 instead of being treated as an authentication miss. Sonarr and Radarr reauthenticate after an authorization failure.
-
-#### `POST /api/v2/auth/logout`
-
-On a SID-authenticated request, success durably revokes the current session, expires the SID cookie, and returns HTTP 200. A request authenticated only by a `qbt_` key also succeeds and sends an expired SID response cookie, but has no session to revoke. A session-repository failure returns HTTP 500 without clearing the cookie or claiming a successful logout.
-
-### 11.2 Application API
-
-#### `GET|POST /api/v2/app/webapiVersion`
-
-Returns plain text:
-
-```text
-2.11.0
-```
-
-#### `GET|POST /api/v2/app/version`
-
-Returns a synthetic, documented compatibility version such as:
-
-```text
-v5.0.0-cd211
-```
-
-#### `GET|POST /api/v2/app/preferences`
-
-Returns at least:
-
-```json
-{
-  "save_path": "/downloads",
-  "dht": true,
-  "queueing_enabled": false,
-  "max_ratio_enabled": false,
-  "max_ratio": -1,
-  "max_seeding_time_enabled": false,
-  "max_seeding_time": -1,
-  "max_inactive_seeding_time_enabled": false,
-  "max_inactive_seeding_time": -1,
-  "max_ratio_act": 0,
-  "add_trackers": "udp://tracker.example/announce",
-  "add_trackers_enabled": true
-}
-```
-
-`add_trackers` is the canonical newline-separated tracker list persisted by CD211; `add_trackers_enabled` is the persisted preference flag. Both fields are read-compatible and are updated together only when supplied by `POST /api/v2/app/setPreferences`. Omitted fields remain unchanged.
-
-`dht=true` prevents Sonarr and Radarr from rejecting trackerless magnets before submission. It is a compatibility capability flag, not a claim that CD211 runs a DHT node.
-
-Queue priority is reported as unsupported because CD211 does not provide qBittorrent queue-order semantics.
-
-### 11.3 Category API
-
-#### `GET|POST /api/v2/torrents/categories`
-
-Returns a qBittorrent-compatible object:
-
-```json
-{
-  "sonarr": {
-    "name": "sonarr",
-    "savePath": "/downloads/sonarr"
-  },
-  "radarr": {
-    "name": "radarr",
-    "savePath": "/downloads/radarr"
-  }
-}
-```
-
-#### `POST /api/v2/torrents/createCategory`
-
-Accepts `category` and optional `savePath`.
-
-When Sonarr or Radarr creates a category without `savePath`, CD211 derives deterministic defaults:
-
-```text
-cloud path = <cloud root>/<NORMALIZED_UPPERCASE_CATEGORY>
-save path  = <local root>/<normalized-lowercase-category>
-```
-
-The Web UI can override both paths before downloads are submitted. A download freezes the resolved paths at add time.
-
-Category names are validated. They cannot contain path traversal, control characters, or absolute paths.
-
-CD211 resolves the evaluated canonical absolute `savePath` without changing the filesystem, then durably registers it as a disabled category before creating a missing directory through the local-root boundary. A destination conflict therefore returns before any filesystem side effect. Successful preparation enables the requested category; a filesystem failure leaves the disabled reservation in place for a safe retry. The resolved path may equal the configured local root (the default category) or be a strict descendant of it; symbolic-link escapes are rejected.
-
-The cloud path is not created when the category is. CD211 creates it lazily on the first offline submission into that folder, because CloudDrive2 rejects both listing and adding offline files under a folder it does not have. Only the leaf is created: a missing parent means the configured cloud root is wrong, and quietly building that tree on the cloud drive would hide the mistake. Creation is idempotent, so a folder that appears between the check and the create — a concurrent reconciler, or a retry — is adopted rather than reported as an error.
-
-#### `POST /api/v2/torrents/setCategory`
-
-Updates the visible category label. Existing cloud, save, and content paths remain unchanged.
-
-This supports Sonarr and Radarr post-import categories without moving already imported data.
-
-### 11.4 Add Torrent
-
-#### `POST /api/v2/torrents/add`
-
-Supported inputs:
-
-1. Form field `urls` containing one magnet URI.
-2. Multipart field `torrents` containing one `.torrent` file.
-
-Supported optional fields include:
-
-```text
-category
-stopped
-paused
-rename
-savepath
-tags
-autoTMM=false
-contentLayout
-ratioLimit
-seedingTimeLimit
-sequentialDownload
-firstLastPiecePrio
-```
-
-Unsupported BitTorrent fields are accepted for compatibility but do not create seeding, piece-priority, or bandwidth behavior. `category`, `stopped`, `paused`, `rename`, `savepath`, `tags`, and `autoTMM=false` affect the durable submission; seeding and piece-order fields are ignored and returned with their documented unsupported values.
-
-The first release accepts one torrent per request. A request containing multiple items is rejected explicitly rather than partially applied.
-
-The handler performs the following work before returning:
-
-1. Parse and validate the input.
-2. Derive the canonical v1 info hash.
-3. Normalize the magnet used for 115 submission.
-4. Resolve and freeze the category paths.
-5. Insert a durable `ACCEPTED` record, or `STOPPED` when `stopped=true` or `paused=true`.
-
-The record is committed before HTTP success. This makes `/torrents/properties` and `/torrents/info` immediately able to find the submitted hash.
-
-A duplicate canonical hash is idempotent while its existing record has not been removed:
-
-- The existing record is retained.
-- No second 115 or copy operation is created.
-- The API returns success so an upstream retry does not create a false grab failure.
-
-After removal reaches `DELETED`, a new add may revive the row as a fresh submission. If previously retained local content passes the same path and torrent-root verification used by `VERIFYING_LOCAL`, the revived row starts at `VERIFYING_LOCAL`; otherwise it starts at `ACCEPTED` or `STOPPED`. A destination collision that cannot be safely adopted becomes an operator-visible failure.
-
-Successful response:
-
-```text
-HTTP 200
-Empty body
-```
+`aria2_tasks` persists the GID, migration flag and optional moved directory by hash. Reviving a deleted row assigns a new GID. Control writes validate the observed GID, category and row version in the same transaction as the mutation. Moved-directory writes also compare the previous directory. The bounded model in `verification/aria2` covers one hash, two generations and categories, delayed RPC and lease results, and up to six row-version changes. Run `make verify-aria2` with Java and the [TLC 1.8.0 jar](https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar) at `.tools/tla2tools.jar` or set `TLA_JAR`.
 
 #### Torrent Parsing Requirements
 
@@ -685,123 +490,6 @@ Both normalize to lowercase 40-character hexadecimal storage.
 
 Hybrid v1/v2 torrents use their v1 hash. V2-only torrents are rejected with a clear error until the downstream 115 capability is verified.
 Raw magnets and torrent-derived tracker URLs may contain private passkeys. They may be stored in the protected database for crash recovery but must be redacted from logs, API errors, and the Web UI.
-
-### 11.5 List Torrents
-
-#### `GET|POST /api/v2/torrents/info`
-
-Supports at least the `category` query parameter used by Sonarr and Radarr.
-
-Each item returns at least:
-
-```json
-{
-  "hash": "0123456789abcdef0123456789abcdef01234567",
-  "name": "Example.Release",
-  "size": 123456789,
-  "progress": 0.95,
-  "eta": 300,
-  "state": "moving",
-  "category": "sonarr",
-  "tags": "anime,featured",
-  "save_path": "/downloads/sonarr/",
-  "content_path": "",
-  "completed": 117283950,
-  "ratio_limit": -1,
-  "seeding_time": 0,
-  "seeding_time_limit": -1,
-  "inactive_seeding_time_limit": -1,
-  "last_activity": 1785888000
-}
-```
-
-Before `COMPLETED`, `content_path` is empty. At `COMPLETED`, it is the verified absolute file path for a single-file torrent or verified torrent-root directory for a multi-file torrent. In an isolated row this path is inside the per-hash workspace; the API continues to return the logical category root as `save_path`.
-
-`save_path` is normalized as a directory path and must not equal the completed `content_path`; it remains a logical qBittorrent root, not a promise that content is directly under that root.
-
-When total size or transfer rate is unknown, `size` is `0` until metadata becomes available and `eta` is qBittorrent's unknown sentinel `8640000`. CD211 does not invent a transfer rate. Uploaded `.torrent` files provide size and file-vs-folder shape immediately; magnet submissions carry neither. CloudDrive2 reports a directory as zero bytes and a magnet has no file metadata at all, so CD211 never asks CloudDrive2 for directory metadata to decide the shape of a magnet. Instead the verified local copy is the authority: before completion, the staged candidate is checked with the same root confinement, symlink rejection, and safe-name validation as strict verification, accepting only a regular file or a directory, and the observed kind, measured size, and content path are persisted. A completed download always reports its real size, which matters because Sonarr and Radarr use `size` when deciding a download is finished and can be cleaned up.
-`completed` is the completed byte count projected from the verified local manifest; it is `floor(size * progress)` and clamped to the inclusive range `[0, size]`.
-
-### 11.6 Torrent Properties and Files
-
-#### `GET|POST /api/v2/torrents/properties?hash=<hash>`
-
-Returns at least:
-
-```json
-{
-  "hash": "0123456789abcdef0123456789abcdef01234567",
-  "save_path": "/downloads/sonarr/",
-  "seeding_time": 0
-}
-```
-
-The endpoint must find a newly accepted torrent immediately because Sonarr or Radarr may query it shortly after add. Its `save_path` is always the logical category root; the per-hash workspace is an additive native/API and Web detail field, not a replacement for qBittorrent's compatibility projection.
-#### `GET|POST /api/v2/torrents/files?hash=<hash>`
-
-Returns parsed `.torrent` file names when available. Magnet submissions may return an empty array until downstream metadata is known. Modern Sonarr and Radarr import from `content_path`, so this endpoint is not the completion authority.
-Each returned file includes its effective `name`, byte `size`, and persisted qBittorrent `priority` (`0`, `1`, `6`, or `7`). File renames and priority changes are reflected here after their mutation commits; priority `0` means the file is deselected from the effective manifest.
-
-### 11.7 Delete Torrent
-
-#### `POST /api/v2/torrents/delete`
-
-Inputs:
-
-```text
-hashes=<hash or pipe-separated hashes>
-deleteFiles=true|false
-```
-
-The API persists removal intent before returning HTTP 200.
-
-`deleteFiles=false`:
-
-- stops future reconciliation;
-- cancels active CloudDrive2 work when possible;
-- hides the record from `/torrents/info` after cancellation is durably requested;
-- retains local files;
-- retains the 115 cloud copy.
-
-`deleteFiles=true` additionally removes the current row's local content. For isolated rows this means deleting the entire hash workspace (including partial copy output) while retaining the shared `.cd211` parent and every other hash workspace. Legacy rows with null `workspace_path` keep the historical cleanup under their frozen save path.
-
-Deleting the 115 cloud copy is a separate explicit CD211 action and is not implied by qBittorrent `deleteFiles`.
-
-Local deletion must not follow a path outside the configured staging root or the row's isolated workspace. A failed safety check enters an operator-visible deletion error and leaves the content untouched.
-### 11.8 Compatibility Mutation Endpoints
-
-All mutation endpoints are `POST` only and persist their observable state before returning success. They operate on existing hashes; missing hashes return `404`.
-
-```text
-POST /api/v2/torrents/add
-POST /api/v2/torrents/start
-POST /api/v2/torrents/delete
-POST /api/v2/torrents/addTags
-POST /api/v2/torrents/filePrio
-POST /api/v2/torrents/renameFile
-POST /api/v2/torrents/setAutoManagement
-POST /api/v2/torrents/setSavePath
-POST /api/v2/torrents/setLocation
-POST /api/v2/torrents/setCategory
-POST /api/v2/app/setPreferences
-POST /api/v2/torrents/setShareLimits
-POST /api/v2/torrents/topPrio
-POST /api/v2/torrents/setForceStart
-```
-
-ANI-RSS mutations have real durable semantics:
-
-`start` starts `STOPPED` rows; an `ACCEPTED` row is idempotent, while other active or terminal states return `409`.
-- `addTags` merges canonical comma-separated tags and persists them.
-- `filePrio` persists per-file priorities; `renameFile` persists a safe relative effective path. Both reject unsafe paths, invalid indexes, invalid priorities, active leases, and manifest collisions with `409`.
-- `setAutoManagement` only accepts disabling automatic management; enabling it returns `409`.
-- `setSavePath` updates a pristine stopped/accepted row's logical `save_path` and derived `workspace_path` atomically using row-version CAS and path safety. `setLocation` does the same for all requested stopped/accepted rows atomically; mixed states or destination conflicts return `409`.
-- `setPreferences` partially updates only supplied tracker fields and preserves omitted fields. Tracker values are normalized and deduplicated.
-- `delete` persists removal intent; it does not delete the 115 cloud copy. Local deletion removes only the current row's isolated workspace (or follows legacy save-path cleanup when the workspace is null).
-
-`setShareLimits`, `topPrio`, and `setForceStart` are compatibility operations: they do not claim unsupported seeding or queue semantics. `setForceStart` may start a stopped task when requested.
-
-Malformed parameters return `400`; state, CAS, path, lease, and destination conflicts return `409`; unsupported qBittorrent endpoints return `404`. No `/torrents/resume` alias or non-official resume behavior is provided.
 
 ## 12. Durable Data Model
 
@@ -842,7 +530,7 @@ name                       text not null
 source_kind                text not null        -- magnet or torrent
 submission_uri             text not null        -- protected, never returned
 cloud_folder               text not null        -- frozen at add time
-save_path                  text not null        -- frozen logical qBittorrent root
+save_path                  text not null        -- frozen logical aria2 root
 workspace_path             text                 -- exact per-hash workspace; null is legacy
 destination_name           text                 -- durable live reservation inside the row workspace
 cloud_task_name            text
@@ -1002,7 +690,7 @@ row_version       integer not null default 0 check (row_version >= 0)
 This single-row table holds the SHA-256 digest and persisted plaintext of the one system-generated global `cd211_api_` Automation Token; a missing row means the native API is disabled. Legacy rows migrated from the digest-only schema have an empty `token_secret` and must be revoked and generated again before the plaintext can be displayed. Lifecycle:
 
 - **Generate** (only while absent) creates the secret `cd211_api_` plus 32 crypto-random bytes encoded base64url, persists its plaintext, SHA-256 digest, and hint (`cd211_api_…` plus the final six characters of the token), and redirects to Settings.
-- **Revoke** deletes the row and disables the API until the next generate. Missing, invalid, or revoked tokens, `qbt_` keys, the admin password, and SID cookies all receive the same JSON 401; setup mode answers 503.
+- **Revoke** deletes the row and disables the API until the next generate. Missing, invalid, or revoked tokens, `rpc_` keys, the admin password, and SID cookies all receive the same JSON 401; setup mode answers 503.
 - The token does not expire. Row-version CAS protects revoke against stale Settings forms.
 - Native authentication reads the row on every request, so lifecycle changes apply immediately without a runtime rebuild.
 
@@ -1019,12 +707,12 @@ active            integer not null default 1 check (active in (0, 1))
 row_version       integer not null default 0 check (row_version >= 0)
 ```
 
-This independent singleton table holds the SHA-256 digest, persisted plaintext, and metadata for the qBittorrent `/api/v2` Bearer key. It is not an alias for `api_token`, and neither credential can authorize the other's API namespace. An inactive row is a revocation tombstone: ordinary reads treat it as absent, while its version prevents stale forms from matching a later key generation. Legacy rows migrated from the digest-only schema have an empty `key_secret` and must be revoked and generated again before the plaintext can be displayed. Lifecycle:
+The historical table name is retained for the independent aria2 RPC secret. The migration revokes old keys and invalidates old downloader sessions. The native token and Web UI sessions are unaffected.
 
-- **Generate** (only while absent or inactive) creates `qbt_` plus 32 crypto-random bytes encoded as 43 unpadded base64url characters, persists its plaintext, digest, and hint (`qbt_…` plus the final six characters), and redirects to Settings. Reactivating a tombstone advances `row_version` and resets both timestamps for the new key lifecycle.
+- **Generate** (only while absent or inactive) creates `rpc_` plus 32 crypto-random bytes encoded as 43 unpadded base64url characters, persists its plaintext, digest, and hint (`rpc_…` plus the final six characters), and redirects to Settings. Reactivating a tombstone advances `row_version` and resets both timestamps for the new key lifecycle.
 - **Revoke** clears the persisted plaintext, marks the row inactive, and increments `row_version`, immediately invalidating the key. Revoking an already absent or inactive key is idempotent.
 - The key does not expire. Row-version CAS protects revoke against stale Settings forms.
-- `/api/v2` Bearer authentication reads the row on every request, so revocation applies immediately without a runtime rebuild.
+- RPC reads the active digest on every request.
 
 ## 13. Reconciliation and Crash Safety
 
@@ -1072,12 +760,12 @@ The database unique key on canonical hash is the final duplicate-submission guar
 
 ## 14. Cancellation, Removal, and Cloud Retention
 
-Cancellation and removal are separate concepts internally even though qBittorrent exposes them through delete operations.
+Cancellation and removal are separate concepts internally even though aria2 exposes them through delete operations.
 
 - **Cancel** stops non-terminal work and keeps a visible `CANCELLED` record for operator inspection.
-- **Remove** hides the item from the qBittorrent API and schedules bounded cleanup.
+- **Remove** hides the item from the aria2 API and schedules bounded cleanup.
 - **Delete local files** is allowed only for CD211-owned content. Isolated rows own and remove their complete hash workspace; null-workspace legacy rows retain the frozen save-path safety boundary.
-- **Delete cloud files**, if included in the first Web UI release, is a separate confirmed action outside qBittorrent compatibility semantics. Its inclusion remains a decision in Section 22.
+- **Delete cloud files**, if included in the first Web UI release, is a separate confirmed action outside aria2 compatibility semantics. Its inclusion remains a decision in Section 22.
 
 The CloudDrive2 adapter must expose the underlying cancellation operations needed by this contract, including offline-task removal and copy-task cancellation/removal.
 
@@ -1104,7 +792,7 @@ Failures are classified as follows; every persisted failure carries a stable pro
 | Local verification | expected content absent or unsafe path | Retry during verification window, then fail |
 | Deletion safety | resolved path outside allowed root | Do not delete; expose operator-visible error |
 
-A failed record remains queryable and visible in the Web UI. Through the qBittorrent API it reports `state=error` until retried, cancelled, or removed.
+Failures remain visible in the Web UI. Section 10 describes which ones trigger failed download handling.
 
 Retry clears the current error, records a new phase start, and resumes from persisted evidence. It does not discard the canonical hash or create a parallel record.
 
@@ -1165,8 +853,8 @@ Shows:
 
 - normalized, redacted source type;
 - immutable hash and frozen category paths;
-- the logical save path (qBittorrent/Sonarr root), the per-hash task workspace or localized legacy marker, and the exact verified content path;
-- current internal state and projected qBittorrent state;
+- the logical save path (aria2/Sonarr root), the per-hash task workspace or localized legacy marker, and the exact verified content path;
+- current internal state and projected aria2 state;
 - last CloudDrive2 status;
 - offline and copy progress;
 - timestamps, retry count, and the localized problem.
@@ -1190,13 +878,13 @@ Allows operators to:
 The authenticated Settings page manages the two independent API credentials in separate sections:
 
 - The Automation Token has the `cd211_api_` prefix and authorizes only the native `/api/v1` surface.
-- The qBittorrent API key has the `qbt_` prefix and authorizes only the qBittorrent-compatible `/api/v2` surface.
+- The `rpc_` secret authorizes only the aria2 RPC endpoints.
 - Each section exposes the full persisted credential, non-sensitive timestamps, a trailing hint, generate, and revoke controls. Generate is available only while its credential is absent.
 - The authenticated Settings page is marked `Cache-Control: no-store`; revocation invalidates the current credential immediately.
 
 ### 16.5 Change Password
 
-A form behind authentication (current password, new password, confirmation) that replaces the operator password for Web UI login and SID-based qBittorrent login. The new password requires at least 8 characters, a matching confirmation, and proof of the current password; the change is persisted as a PBKDF2-SHA256 hash (Section 12.5). The page reminds operators using username/password authentication to update their qBittorrent client configuration. Existing sessions and independent `qbt_` keys stay valid.
+The authenticated change-password form verifies the current password and requires matching new passwords of at least eight characters. RPC and native credentials are independent.
 
 ### 16.6 Webhooks
 
@@ -1214,14 +902,14 @@ Shows delivery history at `/webhook-deliveries` with filters and dead-letter rep
 
 ## 17. Health and Operations
 
-CD211 exposes service-native endpoints outside the qBittorrent namespace:
+CD211 exposes service-native endpoints outside the aria2 namespace:
 
 ```text
 GET /healthz    process and SQLite liveness
 GET /readyz     migrations complete, database writable, local root available
 ```
 
-Before first-run setup completes, `/readyz` and every `/api/v2/*` route return HTTP 503 with a plain-text body and `/healthz` stays 200; only the wizard routes answer, so upstream connection tests fail until setup has finished (Section 8.1).
+Before first-run setup completes, `/readyz` and every `/aria2/*` route return HTTP 503 with a plain-text body and `/healthz` stays 200; only the wizard routes answer, so upstream connection tests fail until setup has finished (Section 8.1).
 
 CloudDrive2 availability is reported in the Web UI and readiness detail but does not make the HTTP service unavailable. Sonarr and Radarr must still be able to query durable state during a CloudDrive2 outage.
 
@@ -1249,11 +937,11 @@ CloudDrive2 access tokens
 
 ## 18. Security
 
-1. Every protected qBittorrent `/api/v2` and Web UI route requires authentication; qBittorrent login, Web UI login, health checks, and the pre-setup wizard are the explicit public boundaries.
+1. Web UI sessions, native tokens and aria2 secrets are separate. Setup, health checks and login are public.
 2. The operator username is fixed. The password is chosen during first-run setup — no default exists — and is stored in SQLite only as a salted PBKDF2-SHA256 hash. The CloudDrive2 credential and outbound webhook secrets are stored plaintext because CD211 must send them to their destination services (Sections 8.1 and 12.7). Both API credentials also retain plaintext so authenticated operators can reveal and copy them after refresh or restart; protect the database and its backups. Settings masks these credentials by default and provides Show/Hide controls. Digest-only legacy credentials remain valid until manually revoked and regenerated; their original plaintext cannot be recovered.
-3. Session cookies contain only the raw cryptographically random SID and are persistent, `HttpOnly`, `SameSite=Lax`, and `Secure` on HTTPS. SQLite stores only the SID's SHA-256 digest plus session metadata; the raw SID is never persisted. The persisted session records and revocation state shared by setup, the Web UI, and SID-authenticated `/api/v2` requests survive process restarts, with a sliding 30-day expiry renewed at most once per 24 hours.
+3. Session cookies contain only the raw cryptographically random SID and are persistent, `HttpOnly`, `SameSite=Lax`, and `Secure` on HTTPS. SQLite stores only the SID's SHA-256 digest plus session metadata; the raw SID is never persisted. The persisted session records and revocation state survive process restarts, with a sliding 30-day expiry renewed at most once per 24 hours.
 4. Login failures are rate-limited by client address with bounded in-memory state and a temporary authentication ban.
-5. Web UI state-changing forms require a per-session CSRF token. Browser-originated mutations must also be same-origin, and the `/api/v2` Origin check runs after either SID or `qbt_` Bearer authentication; a non-browser request without `Origin` retains the existing allowed behavior.
+5. Web UI state-changing forms require a per-session CSRF token. Browser-originated mutations must also be same-origin.
 6. The API accepts only configured category paths and internally generated content paths.
 7. Local deletion verifies containment and refuses a content tree containing any symbolic link.
 8. Uploaded torrent size is bounded before parsing.
@@ -1264,8 +952,8 @@ CloudDrive2 access tokens
 13. Outbound webhook requests are JSON POSTs with `Content-Type: application/json`, signed `v1=` plus lowercase hex HMAC-SHA256 over `<timestamp>.<raw-body>`, and carry `X-CD211-Event`, `X-CD211-Event-ID`, `X-CD211-Timestamp`, `X-CD211-Signature`, and an optional `Authorization: Bearer <token>`; receivers must verify the signature against the exact raw body before parsing and deduplicate by event ID. Redirects are never followed.
 14. Webhook receiver URLs are validated to be absolute HTTP/HTTPS URLs without userinfo or fragment. Query strings are allowed and delivered, but raw query values are redacted from ordinary Web UI reads and edit forms. Private/LAN receivers are intentionally allowed, so operators must configure only trusted URLs; CD211 provides no public-webhook SSRF allowlist.
 15. Webhook signing secrets and bearer tokens live in the mode-restricted SQLite database, are never logged, and are not recoverable through the UI. Receiver URLs, secrets, and request bodies are never written to logs.
-16. The native automation API is authenticated by the single system-generated global `cd211_api_` Automation Token: only `Authorization: Bearer <cd211_api_ token>` is accepted, and `qbt_` keys, SID cookies, or the admin password never authenticate the native surface. SQLite stores the token plaintext, SHA-256 digest, and trailing hint so the authenticated Settings page can display it on every visit; the plaintext is never logged. Revocation disables the API, and the token does not expire.
-17. The qBittorrent `/api/v2` surface accepts either a valid SID cookie or the independent `Authorization: Bearer <qbt_ key>`. The presence of any `Authorization` header selects the Bearer path, so malformed, invalid, or revoked credentials fail with HTTP 403 without SID fallback. SQLite stores the key plaintext, SHA-256 digest, and trailing hint so the authenticated Settings page can display it on every visit; the plaintext is never logged. Revocation invalidates the previous key immediately.
+16. The native automation API is authenticated by the single system-generated global `cd211_api_` Automation Token: only `Authorization: Bearer <cd211_api_ token>` is accepted, and `rpc_` keys, SID cookies, or the admin password never authenticate the native surface. SQLite stores the token plaintext, SHA-256 digest, and trailing hint so the authenticated Settings page can display it on every visit; the plaintext is never logged. Revocation disables the API, and the token does not expire.
+17. RPC requires a valid secret on every call. No fallback to Web UI cookies or passwords is supported.
 18. Setup mode answers every `/api/v1/*` request with an unauthenticated JSON 503; a missing or invalid token in the configured runtime receives the same JSON 401 with `Cache-Control: no-store`. API errors are stable `{error: {code, message}}` bodies that never leak raw repository or network errors.
 19. Native long polls and the event feed share the trusted single-token deployment boundary: they provide no public or multi-tenant abuse resistance, and failed-event error output is sanitized, including frozen paths.
 
@@ -1275,18 +963,7 @@ Go tests use the standard `testing` package. HTTP contracts run through `httptes
 
 ### 19.1 API Contract Tests
 
-Contract tests cover the actual Sonarr and Radarr call sequence:
-
-1. Login and retain SID cookie.
-2. Read WebAPI and application versions.
-3. Read preferences.
-4. Read or create the configured category.
-5. List category torrents.
-6. Add a magnet or torrent file.
-7. Query properties immediately by hash.
-8. Poll torrent info through every projected state.
-9. Observe `stoppedUP`, `progress=1`, and a valid `content_path` only after local verification.
-10. Change to a post-import category.
+Clients authenticate, submit magnets or torrent files, query the GID and canonical hash, poll queues, and remove terminal results without deleting files.
 11. Delete with both `deleteFiles=false` and `deleteFiles=true`.
 
 ### 19.2 State-machine Tests
@@ -1351,7 +1028,7 @@ The end-to-end acceptance scenario uses a controlled torrent and verifies that t
 
 The first release is complete when all of the following are true:
 
-1. Sonarr and Radarr accept CD211 as a qBittorrent download client.
+1. Sonarr and Radarr accept CD211 as a aria2 download client.
 2. A magnet submission is immediately queryable by its canonical hash.
 3. A v1 `.torrent` upload is parsed, converted, and submitted without requiring a public torrent URL.
 4. A duplicate add does not create duplicate 115 or copy work.
@@ -1380,7 +1057,7 @@ The first release is complete when all of the following are true:
 - Vendor the pinned CloudDrive2 proto and MIT license, then generate the Go gRPC client.
 - Implement CloudDrive2 authentication, offline, copy, status, and cancellation operations against the generated client.
 
-### Phase B: qBittorrent Compatibility
+### Phase B: aria2 Compatibility
 
 - Implement authentication and application endpoints with `net/http`.
 - Implement categories.
@@ -1413,10 +1090,7 @@ These choices do not reopen the Go, HTTP, SQLite, migration, gRPC, torrent-metad
 
 ## 23. References
 
-- [qBittorrent 5.0+ WebUI API documentation](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29)
-- [Sonarr qBittorrent client](https://github.com/Sonarr/Sonarr/blob/develop/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrent.cs)
-- [Sonarr qBittorrent WebAPI v2 proxy](https://github.com/Sonarr/Sonarr/blob/develop/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs)
-- [Radarr qBittorrent client](https://github.com/Radarr/Radarr/tree/develop/src/NzbDrone.Core/Download/Clients/QBittorrent)
+- [aria2 RPC manual](https://aria2.github.io/manual/en/html/aria2c.html#rpc-interface)
 - [Go release history](https://go.dev/doc/devel/release)
 - [SQLite write-ahead logging](https://sqlite.org/wal.html)
 - [`modernc.org/sqlite`](https://pkg.go.dev/modernc.org/sqlite)

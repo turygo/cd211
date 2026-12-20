@@ -1,5 +1,5 @@
 // Package submission implements the shared application boundary for torrent
-// submissions. Both the qBittorrent WebAPI adapter and the native automation
+// submissions. Both the aria2 RPC adapter and the native automation
 // API decode their own request bodies and then call the same service, so
 // metadata parsing, canonical hashes/names/files, category lookup, frozen
 // destination paths, retained-content revival, persistence, and reconciler
@@ -29,7 +29,7 @@ var (
 	ErrInvalidOptions  = errors.New("submission: invalid options")
 )
 
-// Options are qBittorrent-visible fields committed atomically with submission.
+// Options are persisted fields committed atomically with submission.
 type Options struct {
 	Rename      string
 	RenameSet   bool
@@ -164,7 +164,7 @@ func (s *Service) submit(ctx context.Context, result torrentmeta.Result, source 
 	}); ok {
 		settings, settingsErr := settingsRepo.ListSettings(ctx)
 		if settingsErr != nil {
-			return domain.Download{}, false, fmt.Errorf("load qBittorrent preferences: %w", settingsErr)
+			return domain.Download{}, false, fmt.Errorf("load torrent preferences: %w", settingsErr)
 		}
 		if settings["qbt.add_trackers_enabled"] == "true" && strings.TrimSpace(settings["qbt.add_trackers"]) != "" {
 			rawTrackers := strings.Split(settings["qbt.add_trackers"], "\n")
@@ -351,7 +351,7 @@ func (s *Service) prepareRetainedContent(ctx context.Context, download *domain.D
 }
 
 // CanonicalCategory applies the shared canonical category rules shared by the
-// qBittorrent adapter and the native API: lowercase, trimmed, no separators,
+// aria2 adapter and the native API: lowercase, trimmed, no separators,
 // no control characters, and no dot components. allowEmpty permits the empty
 // default category.
 func CanonicalCategory(raw string, allowEmpty bool) (string, bool) {

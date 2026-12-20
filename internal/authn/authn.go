@@ -8,16 +8,15 @@ type PrincipalKind string
 
 const (
 	OperatorPrincipal     PrincipalKind = "operator"
-	QBTClientPrincipal    PrincipalKind = "qbt_client"
+	RPCClientPrincipal    PrincipalKind = "aria2_client"
 	NativeClientPrincipal PrincipalKind = "native_client"
 )
 
 type Method string
 
 const (
-	BasicMethod       Method = "basic"
+	RPCSecretMethod   Method = "rpc_secret"
 	SessionMethod     Method = "session"
-	QBTKeyMethod      Method = "qbt_key"
 	NativeTokenMethod Method = "native_token"
 )
 

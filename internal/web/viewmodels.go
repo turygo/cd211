@@ -189,7 +189,7 @@ type SettingsView struct {
 	Notice     string
 	Success    bool
 	APIToken   APITokenView
-	QBTAPIKey  QBTAPIKeyView
+	RPCSecret  RPCSecretView
 }
 
 // APITokenView 提供设置页所需的令牌原文和元数据。
@@ -201,8 +201,8 @@ type APITokenView struct {
 	RowVersion  int64
 }
 
-// QBTAPIKeyView 提供设置页所需的 qBittorrent 密钥原文和元数据。
-type QBTAPIKeyView struct {
+// RPCSecretView 提供设置页所需的 aria2 RPC 密钥原文和元数据。
+type RPCSecretView struct {
 	Configured  bool
 	Secret      string
 	Hint        string

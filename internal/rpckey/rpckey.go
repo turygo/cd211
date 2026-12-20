@@ -1,5 +1,5 @@
-// Package qbtkey implements the qBittorrent WebUI API key.
-package qbtkey
+// Package rpckey implements the aria2 RPC secret.
+package rpckey
 
 import (
 	"context"
@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// Prefix is the fixed human-readable prefix of every qBittorrent API key.
-const Prefix = "qbt_"
+// Prefix is the fixed human-readable prefix of every aria2 RPC secret.
+const Prefix = "rpc_"
 
 // SecretBytes is the number of crypto-random bytes in the key payload.
 const SecretBytes = 32
@@ -27,20 +27,20 @@ const SecretLength = len(Prefix) + 43
 // the display hint.
 const HintSuffix = 6
 
-// Sentinel errors owned by the qBittorrent API key contract so consumers never
+// Sentinel errors owned by the aria2 RPC secret contract so consumers never
 // need to import the store package.
 var (
-	// ErrNotFound is returned when no qBittorrent API key row is configured.
-	ErrNotFound = errors.New("qbtkey: qBittorrent API key is not configured")
-	// ErrConflict is returned when a qBittorrent API key lifecycle transition
+	// ErrNotFound is returned when no aria2 RPC secret row is configured.
+	ErrNotFound = errors.New("rpckey: aria2 RPC secret is not configured")
+	// ErrConflict is returned when a aria2 RPC secret lifecycle transition
 	// fails its invariant.
-	ErrConflict = errors.New("qbtkey: qBittorrent API key state changed")
+	ErrConflict = errors.New("rpckey: aria2 RPC secret state changed")
 )
 
 // Secret 是可持久化并由已认证设置页读取的明文密钥。
 type Secret string
 
-// Key 保存唯一的 qBittorrent API 密钥；Digest 用于常量时间比较，Secret 供设置页读取。
+// Key 保存唯一的 aria2 RPC 密钥；Digest 用于常量时间比较，Secret 供设置页读取。
 type Key struct {
 	Digest     []byte
 	Secret     Secret `json:"-"`
@@ -50,21 +50,21 @@ type Key struct {
 	RowVersion int64
 }
 
-// Repository is the durable single-row qBittorrent API key boundary consumed
+// Repository is the durable single-row aria2 RPC secret boundary consumed
 // by WebUI lifecycle operations and API authentication. *store.Store
 // implements it.
 type Repository interface {
-	GetQBTAPIKey(context.Context) (Key, error)
-	GenerateQBTAPIKey(context.Context, time.Time) (Secret, error)
-	RevokeQBTAPIKey(context.Context, int64) error
+	GetRPCSecret(context.Context) (Key, error)
+	GenerateRPCSecret(context.Context, time.Time) (Secret, error)
+	RevokeRPCSecret(context.Context, int64) error
 }
 
-// Generate returns a fresh qBittorrent API key: Prefix plus base64.RawURLEncoding
+// Generate returns a fresh aria2 RPC secret: Prefix plus base64.RawURLEncoding
 // of SecretBytes crypto-random bytes.
 func Generate() (Secret, error) {
 	raw := make([]byte, SecretBytes)
 	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("qBittorrent API key: crypto/rand unavailable: %w", err)
+		return "", fmt.Errorf("aria2 RPC secret: crypto/rand unavailable: %w", err)
 	}
 	return Secret(Prefix + base64.RawURLEncoding.EncodeToString(raw)), nil
 }
@@ -84,7 +84,7 @@ func Hint(secret Secret) string {
 	return Prefix + "…" + string(secret[len(secret)-HintSuffix:])
 }
 
-// Valid reports whether the secret has the exact qBittorrent API key shape:
+// Valid reports whether the secret has the exact aria2 RPC secret shape:
 // the fixed prefix, exact length, and a base64url payload decoding to exactly
 // SecretBytes. It never depends on the secret's randomness.
 func Valid(secret Secret) bool {

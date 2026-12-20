@@ -1,6 +1,12 @@
 .PHONY: generate lint test harness harness-live build web-preview image image-multiarch
 
 VERSION ?= dev
+TLA_JAR ?= .tools/tla2tools.jar
+
+.DEFAULT_GOAL := generate
+.PHONY: verify-aria2
+verify-aria2:
+	java -cp "$(TLA_JAR)" tlc2.TLC -cleanup -metadir .tools/aria2-states -config verification/aria2/AriaTasks.cfg verification/aria2/AriaTasks.tla
 WEB_PREVIEW_ADDRESS ?= 127.0.0.1:18080
 
 generate:

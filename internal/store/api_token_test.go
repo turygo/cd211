@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/turygo/cd211/internal/qbtkey"
+	"github.com/turygo/cd211/internal/rpckey"
 	"github.com/turygo/cd211/internal/token"
 )
 
@@ -92,9 +92,9 @@ func TestAPISecretsPersistAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateAPIToken() error = %v", err)
 	}
-	qbtSecret, err := store.GenerateQBTAPIKey(ctx, now)
+	rpcSecret, err := store.GenerateRPCSecret(ctx, now)
 	if err != nil {
-		t.Fatalf("GenerateQBTAPIKey() error = %v", err)
+		t.Fatalf("GenerateRPCSecret() error = %v", err)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -111,25 +111,25 @@ func TestAPISecretsPersistAcrossReopen(t *testing.T) {
 	if nativeInfo.Secret != nativeSecret || !token.Verify(nativeInfo.Secret, nativeInfo.Digest) {
 		t.Error("reopened token does not recover and authenticate the generated secret")
 	}
-	qbtInfo, err := reopened.GetQBTAPIKey(ctx)
+	rpcInfo, err := reopened.GetRPCSecret(ctx)
 	if err != nil {
-		t.Fatalf("GetQBTAPIKey() after reopen: %v", err)
+		t.Fatalf("GetRPCSecret() after reopen: %v", err)
 	}
-	if qbtInfo.Secret != qbtSecret || !qbtkey.Verify(qbtInfo.Secret, qbtInfo.Digest) {
-		t.Error("reopened qBittorrent key does not recover and authenticate the generated secret")
+	if rpcInfo.Secret != rpcSecret || !rpckey.Verify(rpcInfo.Secret, rpcInfo.Digest) {
+		t.Error("reopened aria2 RPC secret does not recover and authenticate the generated secret")
 	}
-	for _, info := range []any{nativeInfo, qbtInfo} {
+	for _, info := range []any{nativeInfo, rpcInfo} {
 		data, err := json.Marshal(info)
 		if err != nil {
 			t.Fatalf("marshal credential metadata: %v", err)
 		}
-		if bytes.Contains(data, []byte(nativeSecret)) || bytes.Contains(data, []byte(qbtSecret)) {
+		if bytes.Contains(data, []byte(nativeSecret)) || bytes.Contains(data, []byte(rpcSecret)) {
 			t.Error("credential metadata JSON exposes a plaintext secret")
 		}
 	}
 }
 
-func TestAPISecretsMigrationPreservesLegacyAuthentication(t *testing.T) {
+func TestAPISecretsMigrationPreservesNativeAuthenticationOnly(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), "legacy-secrets.sqlite")
 	db := openDatabaseAtMigration(t, databasePath, 18)
@@ -139,7 +139,7 @@ func TestAPISecretsMigrationPreservesLegacyAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	qbtSecret, err := qbtkey.Generate()
+	rpcSecret, err := rpckey.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,8 +152,8 @@ func TestAPISecretsMigrationPreservesLegacyAuthentication(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO qbt_api_key (id, key_hash, key_hint, created_at, updated_at, row_version)
 		VALUES (1, ?, ?, ?, ?, 7)
-	`, qbtkey.Hash(qbtSecret), qbtkey.Hint(qbtSecret), now, now); err != nil {
-		t.Fatalf("insert legacy qBittorrent key: %v", err)
+	`, rpckey.Hash(rpcSecret), rpckey.Hint(rpcSecret), now, now); err != nil {
+		t.Fatalf("insert legacy aria2 RPC secret: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close legacy database: %v", err)
@@ -170,11 +170,13 @@ func TestAPISecretsMigrationPreservesLegacyAuthentication(t *testing.T) {
 	if nativeInfo.Secret != "" || !token.Verify(nativeSecret, nativeInfo.Digest) || nativeInfo.RowVersion != 4 {
 		t.Error("migration must preserve legacy token authentication and version without inventing a secret")
 	}
-	qbtInfo, err := store.GetQBTAPIKey(ctx)
-	if err != nil {
-		t.Fatalf("GetQBTAPIKey() after migration: %v", err)
+	if _, err := store.GetRPCSecret(ctx); !errors.Is(err, rpckey.ErrNotFound) {
+		t.Fatalf("legacy key must not authorize RPC: %v", err)
 	}
-	if qbtInfo.Secret != "" || !qbtkey.Verify(qbtSecret, qbtInfo.Digest) || qbtInfo.RowVersion != 7 {
-		t.Error("migration must preserve legacy qBittorrent authentication and version without inventing a secret")
+	if _, err := store.GenerateRPCSecret(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RevokeRPCSecret(ctx, 7); !errors.Is(err, rpckey.ErrConflict) {
+		t.Fatalf("legacy revoke form must not affect a new RPC secret: %v", err)
 	}
 }

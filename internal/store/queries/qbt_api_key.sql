@@ -1,10 +1,10 @@
--- name: GetQBTAPIKey :one
+-- name: GetRPCSecret :one
 SELECT *
 FROM qbt_api_key
 WHERE id = 1
   AND active = 1;
 
--- name: InsertQBTAPIKey :exec
+-- name: InsertRPCSecret :exec
 INSERT INTO qbt_api_key (
     id,
     key_hash,
@@ -25,7 +25,7 @@ INSERT INTO qbt_api_key (
     0
 );
 
--- name: ActivateQBTAPIKey :execrows
+-- name: ActivateRPCSecret :execrows
 UPDATE qbt_api_key
 SET
     key_hash = sqlc.arg(key_hash),
@@ -39,7 +39,7 @@ WHERE id = 1
   AND active = 0;
 
 
--- name: RevokeQBTAPIKey :execrows
+-- name: RevokeRPCSecret :execrows
 UPDATE qbt_api_key
 SET
     active = 0,
